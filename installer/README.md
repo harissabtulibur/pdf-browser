@@ -12,8 +12,8 @@ Installer Windows dibuat menggunakan **PyInstaller** (untuk mengemas backend Pyt
 
 ```bash
 # 1. Build frontend React + Vite dari root repositori dengan base path relatif untuk Electron
-npm install
-npx vite build --base=./
+npm install --legacy-peer-deps
+npx --no-install vite build --base=./
 
 # Salin hasil build frontend ke desktop/renderer/dist
 node -e "const fs=require('fs'); fs.mkdirSync('desktop/renderer/dist',{recursive:true}); fs.cpSync('dist','desktop/renderer/dist',{recursive:true,force:true});"

@@ -109,6 +109,9 @@ def create_epub_file(
             '<?xml version="1.0" encoding="utf-8"?>'
             '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">'
             '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="uid">urn:uuid:12345678-1234-4234-8234-123456789012</dc:identifier>'
+            '<dc:language>id</dc:language>'
+            '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>'
             f"<dc:title>{title}</dc:title>"
             f"<dc:creator>{author}</dc:creator>"
             "</metadata>"
