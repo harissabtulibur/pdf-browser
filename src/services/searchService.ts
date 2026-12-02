@@ -1,4 +1,10 @@
-import { LibraryDocument, SearchFilters, SearchResultItem } from '../types/library';
+import { LibraryDocument, SearchFilters, SearchMatchType, SearchResultItem } from '../types/library';
+import { isDocumentIndexed } from './formatters';
+
+export const FALLBACK_NOTICE_UNINDEXED =
+  'Belum dapat dicari berdasarkan isi dokumen. Hasil ditemukan berdasarkan judul atau metadata.';
+export const FALLBACK_NOTICE_INDEXED_META =
+  'Kata kunci tidak ditemukan pada isi teks dokumen; hasil ditemukan berdasarkan judul atau metadata.';
 
 function buildSnippet(text: string, terms: string[]): string {
   const lower = text.toLowerCase();
@@ -50,8 +56,9 @@ function matchesAllTerms(haystack: string, terms: string[], isPhrase: boolean): 
 }
 
 /**
- * Client-side demo full-text search mimicking SQLite FTS5 matching over DEMO documents.
- * Real desktop deployments execute FTS5 MATCH queries directly inside library.db via backend/search.py.
+ * Two-layer client-side search over DEMO documents mirroring backend/search.py:
+ * Layer A: Full Content Search (extracted PDF/EPUB text -> Content Match, OCR text -> OCR Match)
+ * Layer B: Metadata Fallback Search (title/filename -> Title Match, author/folder -> Metadata Match)
  */
 export function runDemoSearch(
   documents: LibraryDocument[],
@@ -82,13 +89,17 @@ export function runDemoSearch(
 
     if (doc.format === 'PDF' && doc.pdfPages) {
       for (const page of doc.pdfPages) {
-        const combined = `${doc.title} ${doc.author} ${page.extractedText}`;
-        const score = matchesAllTerms(combined, terms, isPhrase);
-        const textScore = matchesAllTerms(page.extractedText, terms, isPhrase);
-        if (textScore > 0 || (score > 0 && page.pageNumber === doc.pdfPages[0]?.pageNumber)) {
+        const textScore = page.extractedText
+          ? matchesAllTerms(page.extractedText, terms, isPhrase)
+          : 0;
+        const ocrScore = page.ocrText
+          ? matchesAllTerms(page.ocrText, terms, isPhrase)
+          : 0;
+
+        if (textScore > 0) {
           matchedInContent = true;
           results.push({
-            id: `${doc.id}-p${page.pageNumber}`,
+            id: `${doc.id}-p${page.pageNumber}-txt`,
             documentId: doc.id,
             title: doc.title,
             author: doc.author,
@@ -97,13 +108,33 @@ export function runDemoSearch(
             relativePath: doc.relativePath,
             pageNumber: page.pageNumber,
             snippet: buildSnippet(page.extractedText, terms),
-            score: textScore * 3 + score,
+            score: textScore * 4 + 10,
+            matchType: 'CONTENT',
+            isFallbackMatch: false,
+            fallbackNotice: null,
+          });
+        } else if (ocrScore > 0 && page.ocrText) {
+          matchedInContent = true;
+          results.push({
+            id: `${doc.id}-p${page.pageNumber}-ocr`,
+            documentId: doc.id,
+            title: doc.title,
+            author: doc.author,
+            format: doc.format,
+            folderPath: doc.folderPath,
+            relativePath: doc.relativePath,
+            pageNumber: page.pageNumber,
+            snippet: buildSnippet(page.ocrText, terms),
+            score: ocrScore * 3 + 8,
+            matchType: 'OCR',
+            isFallbackMatch: false,
+            fallbackNotice: null,
           });
         }
       }
     } else if (doc.format === 'EPUB' && doc.epubChapters) {
       for (const chap of doc.epubChapters) {
-        const combined = `${doc.title} ${doc.author} ${chap.title} ${chap.subchapterTitle ?? ''} ${chap.plainText}`;
+        const combined = `${chap.title} ${chap.subchapterTitle ?? ''} ${chap.plainText}`;
         const score = matchesAllTerms(combined, terms, isPhrase);
         if (score > 0) {
           matchedInContent = true;
@@ -120,16 +151,28 @@ export function runDemoSearch(
             subchapterTitle: chap.subchapterTitle,
             sectionIdentifier: chap.sectionIdentifier,
             snippet: buildSnippet(chap.plainText, terms),
-            score: score * 2,
+            score: score * 4 + 10,
+            matchType: 'CONTENT',
+            isFallbackMatch: false,
+            fallbackNotice: null,
           });
         }
       }
     }
 
+    // Layer B: Metadata Fallback Search when Layer A found nothing in document content
     if (!matchedInContent) {
-      const metaCombined = `${doc.title} ${doc.author} ${doc.fileName} ${doc.folderPath}`;
-      const metaScore = matchesAllTerms(metaCombined, terms, isPhrase);
+      const titleTarget = `${doc.title} ${doc.fileName}`;
+      const titleScore = matchesAllTerms(titleTarget, terms, isPhrase);
+      const metaTarget = `${doc.title} ${doc.fileName} ${doc.author} ${doc.folderPath} ${doc.relativePath}`;
+      const metaScore = matchesAllTerms(metaTarget, terms, isPhrase);
+
       if (metaScore > 0) {
+        const matchType: SearchMatchType = titleScore > 0 ? 'TITLE' : 'METADATA';
+        const fallbackNotice = isDocumentIndexed(doc.indexingStatus)
+          ? FALLBACK_NOTICE_INDEXED_META
+          : FALLBACK_NOTICE_UNINDEXED;
+
         results.push({
           id: `${doc.id}-meta`,
           documentId: doc.id,
@@ -141,8 +184,11 @@ export function runDemoSearch(
           pageNumber: doc.format === 'PDF' ? 1 : undefined,
           chapterId: doc.epubChapters?.[0]?.id,
           chapterTitle: doc.epubChapters?.[0]?.title,
-          snippet: doc.indexingMessage,
+          snippet: doc.indexingMessage || `${doc.title} (${doc.relativePath})`,
           score: metaScore,
+          matchType,
+          isFallbackMatch: true,
+          fallbackNotice,
         });
       }
     }
@@ -156,6 +202,9 @@ export function runDemoSearch(
       const docA = documents.find((d) => d.id === a.documentId)?.modifiedAt ?? '';
       const docB = documents.find((d) => d.id === b.documentId)?.modifiedAt ?? '';
       return docB.localeCompare(docA);
+    }
+    if (Boolean(a.isFallbackMatch) !== Boolean(b.isFallbackMatch)) {
+      return a.isFallbackMatch ? 1 : -1;
     }
     return b.score - a.score;
   });

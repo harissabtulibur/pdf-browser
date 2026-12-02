@@ -12,15 +12,26 @@ class DocumentFormat(str, Enum):
 
 
 class IndexingStatus(str, Enum):
+    # Phase 2 Addendum lifecycle & diagnostic statuses
+    QUEUED = "QUEUED"
+    SCANNING = "SCANNING"
+    EXTRACTING = "EXTRACTING"
+    OCR_PENDING = "OCR_PENDING"
+    OCR_PROCESSING = "OCR_PROCESSING"
+    COMPLETED = "COMPLETED"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+    PROTECTED = "PROTECTED"
+    DRM_PROTECTED = "DRM_PROTECTED"
+    MISSING = "MISSING"
+    SKIPPED = "SKIPPED"
+    # Legacy / parser-level statuses preserved for backward compatibility
     PENDING = "PENDING"
     INDEXING = "INDEXING"
     TEXT_AVAILABLE = "TEXT_AVAILABLE"
     LIKELY_SCANNED = "LIKELY_SCANNED"
     MIXED_CONTENT = "MIXED_CONTENT"
-    PROTECTED = "PROTECTED"
-    DRM_PROTECTED = "DRM_PROTECTED"
     ERROR = "ERROR"
-    MISSING = "MISSING"
 
 
 class JobStatus(str, Enum):
@@ -32,11 +43,23 @@ class JobStatus(str, Enum):
     SKIPPED = "SKIPPED"
 
 
+class OcrStatus(str, Enum):
+    NOT_NEEDED = "NOT_NEEDED"
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+    TESSERACT_MISSING = "TESSERACT_MISSING"
+
+
 @dataclass(slots=True)
 class PageExtractionResult:
     page_number: int
     extracted_text: str
     extraction_status: str  # TEXT_OK | NO_TEXT | LOW_TEXT | ERROR
+    is_ocr_candidate: bool = False
+    error_message: str | None = None
 
 
 @dataclass(slots=True)
@@ -80,15 +103,23 @@ class ScanDiffReport:
 @dataclass(slots=True)
 class IndexingProgress:
     state: str = "idle"  # idle | running | paused | cancelled | completed | error
+    phase: str = "idle"  # idle | scanning | extracting | ocr | completed
     total_files: int = 0
     total_pdf: int = 0
     total_epub: int = 0
     processed_files: int = 0
     succeeded: int = 0
+    partial: int = 0
     failed: int = 0
     unindexed: int = 0
     skipped: int = 0
+    ocr_total_pages: int = 0
+    ocr_processed_pages: int = 0
+    ocr_succeeded_pages: int = 0
+    ocr_failed_pages: int = 0
+    ocr_pending_documents: int = 0
     current_document: str = ""
+    current_page: int = 0
     progress_percent: int = 0
     elapsed_seconds: float = 0.0
     duplicate_count: int = 0

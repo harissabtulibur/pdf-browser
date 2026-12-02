@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
   DEMO_ACTIVITIES,
@@ -8,6 +8,7 @@ import {
   DEMO_HISTORY,
   DEMO_NOTES,
 } from '../data/demoLibrary';
+import { isDocumentIndexed } from '../services/formatters';
 import {
   BackendLibraryStatistics,
   libraryBackendService,
@@ -16,15 +17,18 @@ import {
   ActivityEvent,
   AppSettings,
   BookmarkItem,
+  DocumentErrorItem,
   FolderNode,
   IndexingProgressSnapshot,
   LibraryDocument,
   NoteItem,
+  OcrCapabilities,
   ReadingHistoryItem,
+  ValidationReport,
 } from '../types/library';
 
 const STORAGE_KEYS = {
-  settings: 'uol_settings_v1',
+  settings: 'uol_settings_v2',
   bookmarks: 'uol_bookmarks_v1',
   notes: 'uol_notes_v1',
   history: 'uol_history_v1',
@@ -34,7 +38,18 @@ function loadJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    return { ...fallback, ...(JSON.parse(raw) as Partial<T>) };
+  } catch {
+    return fallback;
+  }
+}
+
+function loadArrayJson<T>(key: string, fallback: T[]): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : fallback;
   } catch {
     return fallback;
   }
@@ -43,25 +58,43 @@ function loadJson<T>(key: string, fallback: T): T {
 function buildDemoInitialProgress(docs: LibraryDocument[]): IndexingProgressSnapshot {
   const totalPdf = docs.filter((d) => d.format === 'PDF').length;
   const totalEpub = docs.filter((d) => d.format === 'EPUB').length;
-  const succeeded = docs.filter((d) => d.indexingStatus === 'TEXT_AVAILABLE').length;
+  const succeeded = docs.filter((d) => isDocumentIndexed(d.indexingStatus)).length;
+  const partial = docs.filter(
+    (d) => d.indexingStatus === 'PARTIAL' || d.indexingStatus === 'MIXED_CONTENT',
+  ).length;
   const failed = docs.filter(
     (d) =>
+      d.indexingStatus === 'FAILED' ||
       d.indexingStatus === 'ERROR' ||
       d.indexingStatus === 'PROTECTED' ||
       d.indexingStatus === 'DRM_PROTECTED',
   ).length;
-  const unindexed = docs.filter((d) => d.indexingStatus !== 'TEXT_AVAILABLE').length;
+  const unindexed = docs.filter((d) => !isDocumentIndexed(d.indexingStatus)).length;
+  const ocrSucceededPages = docs.reduce((acc, d) => acc + (d.ocrPages ?? 0), 0);
+  const ocrFailedPages = docs.reduce((acc, d) => acc + (d.failedOcrPages ?? 0), 0);
+  const ocrPendingDocs = docs.filter(
+    (d) => d.indexingStatus === 'OCR_PENDING' || d.indexingStatus === 'LIKELY_SCANNED',
+  ).length;
+
   return {
     state: 'completed',
+    phase: 'completed',
     totalFiles: docs.length,
     totalPdf,
     totalEpub,
     processedFiles: docs.length,
     succeeded,
+    partial,
     failed,
     unindexed,
     skipped: 0,
+    ocrTotalPages: ocrSucceededPages + ocrFailedPages,
+    ocrProcessedPages: ocrSucceededPages + ocrFailedPages,
+    ocrSucceededPages,
+    ocrFailedPages,
+    ocrPendingDocuments: ocrPendingDocs,
     currentDocument: '',
+    currentPage: 0,
     progressPercent: 100,
     elapsedSeconds: 1.4,
     duplicateCount: 0,
@@ -72,6 +105,77 @@ function buildDemoInitialProgress(docs: LibraryDocument[]): IndexingProgressSnap
   };
 }
 
+function buildDemoValidationReport(docs: LibraryDocument[]): ValidationReport {
+  const indexedFully = docs.filter((d) => isDocumentIndexed(d.indexingStatus)).length;
+  const indexedViaOcrDocs = docs.filter((d) => (d.ocrPages ?? 0) > 0).length;
+  const indexedViaOcrPages = docs.reduce((acc, d) => acc + (d.ocrPages ?? 0), 0);
+  const partialDocuments = docs.filter(
+    (d) => d.indexingStatus === 'PARTIAL' || d.indexingStatus === 'MIXED_CONTENT',
+  ).length;
+  const ocrPendingDocuments = docs.filter(
+    (d) =>
+      d.indexingStatus === 'OCR_PENDING' ||
+      d.indexingStatus === 'OCR_PROCESSING' ||
+      d.indexingStatus === 'LIKELY_SCANNED',
+  ).length;
+  const failedDocuments = docs.filter(
+    (d) => d.indexingStatus === 'FAILED' || d.indexingStatus === 'ERROR',
+  ).length;
+  const protectedDocuments = docs.filter(
+    (d) => d.indexingStatus === 'PROTECTED' || d.indexingStatus === 'DRM_PROTECTED',
+  ).length;
+  const skippedDocuments = docs.filter((d) => d.indexingStatus === 'SKIPPED').length;
+  const missingDocuments = docs.filter((d) => d.indexingStatus === 'MISSING').length;
+  const unsearchableContentDocuments = docs.filter(
+    (d) =>
+      !isDocumentIndexed(d.indexingStatus) &&
+      d.indexingStatus !== 'PARTIAL' &&
+      d.indexingStatus !== 'MIXED_CONTENT',
+  ).length;
+
+  return {
+    total_documents: docs.length,
+    indexed_fully: indexedFully,
+    indexed_via_ocr_docs: indexedViaOcrDocs,
+    indexed_via_ocr_pages: indexedViaOcrPages,
+    partial_documents: partialDocuments,
+    ocr_pending_documents: ocrPendingDocuments,
+    failed_documents: failedDocuments,
+    protected_documents: protectedDocuments,
+    skipped_documents: skippedDocuments,
+    missing_documents: missingDocuments,
+    unsearchable_content_documents: unsearchableContentDocuments,
+    content_chunks_count: docs.length * 4,
+    content_fts_count: docs.length * 4,
+    metadata_fts_count: docs.length,
+    pending_ocr_jobs: docs.reduce((acc, d) => acc + (d.pendingPages ?? 0), 0),
+    fts_in_sync: true,
+  };
+}
+
+const DEMO_OCR_CAPABILITIES: OcrCapabilities = {
+  tesseract_installed: false,
+  tesseract_path: null,
+  installed_languages: [],
+  has_ind: false,
+  has_eng: false,
+  missing_languages: ['ind', 'eng'],
+  ready: false,
+  notice:
+    'Mode Pratinjau Browser (DATA DEMO): Deteksi biner Tesseract OCR lokal dan paket bahasa ind/eng dijalankan otomatis saat aplikasi dibuka di Windows Desktop.',
+  install_instructions: [
+    '1. Unduh installer offline Tesseract OCR untuk Windows (UB-Mannheim Tesseract 5.x) saat perangkat terhubung internet, lalu jalankan instalasi lokal.',
+    '2. Saat instalasi, centang komponen bahasa Indonesian (ind) dan English (eng) pada Additional language data.',
+    '3. Pastikan folder instalasi (misalnya C:\\Program Files\\Tesseract-OCR) tersedia secara lokal tanpa layanan cloud.',
+  ],
+};
+
+function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export function useLibraryState() {
   const isDesktopMode = libraryBackendService.isAvailable();
 
@@ -80,21 +184,38 @@ export function useLibraryState() {
     isDesktopMode ? [] : DEMO_DOCUMENTS,
   );
   const [desktopStats, setDesktopStats] = useState<BackendLibraryStatistics | null>(null);
+  const [desktopValidationReport, setDesktopValidationReport] =
+    useState<ValidationReport | null>(null);
+  const [ocrCapabilities, setOcrCapabilities] = useState<OcrCapabilities>(
+    isDesktopMode
+      ? {
+          tesseract_installed: false,
+          tesseract_path: null,
+          installed_languages: [],
+          has_ind: false,
+          has_eng: false,
+          missing_languages: [],
+          ready: false,
+          notice: 'Memeriksa ketersediaan Tesseract OCR lokal...',
+          install_instructions: [],
+        }
+      : DEMO_OCR_CAPABILITIES,
+  );
   const [backendError, setBackendError] = useState<string | null>(null);
 
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() =>
-    loadJson(STORAGE_KEYS.bookmarks, isDesktopMode ? [] : DEMO_BOOKMARKS),
+    loadArrayJson(STORAGE_KEYS.bookmarks, isDesktopMode ? [] : DEMO_BOOKMARKS),
   );
   const [notes, setNotes] = useState<NoteItem[]>(() =>
-    loadJson(STORAGE_KEYS.notes, isDesktopMode ? [] : DEMO_NOTES),
+    loadArrayJson(STORAGE_KEYS.notes, isDesktopMode ? [] : DEMO_NOTES),
   );
   const [history, setHistory] = useState<ReadingHistoryItem[]>(() =>
-    loadJson(STORAGE_KEYS.history, isDesktopMode ? [] : DEMO_HISTORY),
+    loadArrayJson(STORAGE_KEYS.history, isDesktopMode ? [] : DEMO_HISTORY),
   );
   const [activities, setActivities] = useState<ActivityEvent[]>(
     isDesktopMode ? [] : DEMO_ACTIVITIES,
   );
-  const [settings, setSettings] = useState<AppSettings>(() =>
+  const [settings, setSettingsState] = useState<AppSettings>(() =>
     loadJson(STORAGE_KEYS.settings, DEFAULT_SETTINGS),
   );
 
@@ -102,15 +223,23 @@ export function useLibraryState() {
     isDesktopMode
       ? {
           state: 'idle',
+          phase: 'idle',
           totalFiles: 0,
           totalPdf: 0,
           totalEpub: 0,
           processedFiles: 0,
           succeeded: 0,
+          partial: 0,
           failed: 0,
           unindexed: 0,
           skipped: 0,
+          ocrTotalPages: 0,
+          ocrProcessedPages: 0,
+          ocrSucceededPages: 0,
+          ocrFailedPages: 0,
+          ocrPendingDocuments: 0,
           currentDocument: '',
+          currentPage: 0,
           progressPercent: 0,
           elapsedSeconds: 0,
           duplicateCount: 0,
@@ -122,25 +251,43 @@ export function useLibraryState() {
       : buildDemoInitialProgress(DEMO_DOCUMENTS),
   );
 
+  const validationReport = useMemo<ValidationReport>(
+    () =>
+      isDesktopMode && desktopValidationReport
+        ? desktopValidationReport
+        : buildDemoValidationReport(documents),
+    [isDesktopMode, desktopValidationReport, documents],
+  );
+
   const refreshDesktopLibrary = useCallback(async () => {
     if (!isDesktopMode) return;
     try {
-      const [{ stats, folders: loadedFolders }, loadedDocs, progress] = await Promise.all([
-        libraryBackendService.getLibraryStatistics(),
-        libraryBackendService.getDocuments(),
-        libraryBackendService.getIndexingProgress(),
-      ]);
+      const [{ stats, folders: loadedFolders }, loadedDocs, progress, cap, report, ocrCfg] =
+        await Promise.all([
+          libraryBackendService.getLibraryStatistics(),
+          libraryBackendService.getDocuments(),
+          libraryBackendService.getIndexingProgress(),
+          libraryBackendService.getOcrCapabilities(),
+          libraryBackendService.getValidationReport(),
+          libraryBackendService.getOcrSettings(),
+        ]);
       setDesktopStats(stats);
       setFolders(loadedFolders);
       setDocuments(loadedDocs);
       setIndexingProgress(progress);
-      if (stats.active_library_root) {
-        setSettings((prev) =>
-          prev.libraryRootPath === stats.active_library_root
-            ? prev
-            : { ...prev, libraryRootPath: stats.active_library_root },
-        );
-      }
+      setOcrCapabilities(cap);
+      setDesktopValidationReport(report);
+      setSettingsState((prev) => ({
+        ...prev,
+        libraryRootPath: stats.active_library_root || prev.libraryRootPath,
+        ocrEnabled: ocrCfg.enabled,
+        ocrLanguage: ocrCfg.language,
+        ocrDpi: ocrCfg.dpi,
+        ocrParallelWorkers: ocrCfg.parallel_workers,
+        ocrAuto: ocrCfg.auto_ocr,
+        ocrRetryFailed: ocrCfg.retry_failed_ocr,
+        ocrMaxMemoryMb: ocrCfg.max_memory_mb,
+      }));
       setBackendError(null);
     } catch (err) {
       setBackendError(err instanceof Error ? err.message : String(err));
@@ -149,11 +296,11 @@ export function useLibraryState() {
 
   useEffect(() => {
     if (isDesktopMode) {
-      refreshDesktopLibrary();
+      void refreshDesktopLibrary();
     }
   }, [isDesktopMode, refreshDesktopLibrary]);
 
-  // Poll desktop Python backend progress while indexing is active
+  // Poll desktop Python backend progress while indexing or OCR is active
   useEffect(() => {
     if (!isDesktopMode) return;
     if (indexingProgress.state !== 'running' && indexingProgress.state !== 'paused') {
@@ -189,6 +336,25 @@ export function useLibraryState() {
     }
   }, [settings]);
 
+  const setSettings = (next: AppSettings) => {
+    setSettingsState(next);
+    if (isDesktopMode) {
+      void libraryBackendService
+        .updateOcrSettings({
+          enabled: next.ocrEnabled,
+          language: next.ocrLanguage,
+          dpi: next.ocrDpi,
+          parallel_workers: next.ocrParallelWorkers,
+          auto_ocr: next.ocrAuto,
+          retry_failed_ocr: next.ocrRetryFailed,
+          max_memory_mb: next.ocrMaxMemoryMb,
+        })
+        .then(() => libraryBackendService.getOcrCapabilities())
+        .then((cap) => setOcrCapabilities(cap))
+        .catch((err) => setBackendError(err instanceof Error ? err.message : String(err)));
+    }
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.bookmarks, JSON.stringify(bookmarks));
@@ -222,6 +388,7 @@ export function useLibraryState() {
       setIndexingProgress((prev) => ({
         ...prev,
         state: 'completed',
+        phase: 'completed',
         currentDocument: '',
         progressPercent: 100,
       }));
@@ -237,12 +404,18 @@ export function useLibraryState() {
         const isDone = nextProcessed >= prev.totalFiles;
 
         let nextSucceeded = prev.succeeded;
+        let nextPartial = prev.partial ?? 0;
         let nextFailed = prev.failed;
         let nextUnindexed = prev.unindexed;
+        let nextOcrSucceeded = prev.ocrSucceededPages ?? 0;
+        let nextOcrFailed = prev.ocrFailedPages ?? 0;
         const nextErrors = [...prev.errors];
 
         if (doc) {
+          nextOcrSucceeded += doc.ocrPages ?? 0;
+          nextOcrFailed += doc.failedOcrPages ?? 0;
           if (
+            doc.indexingStatus === 'FAILED' ||
             doc.indexingStatus === 'ERROR' ||
             doc.indexingStatus === 'PROTECTED' ||
             doc.indexingStatus === 'DRM_PROTECTED'
@@ -251,10 +424,12 @@ export function useLibraryState() {
             nextUnindexed += 1;
             nextErrors.push(`${doc.relativePath}: ${doc.indexingMessage}`);
           } else if (
+            doc.indexingStatus === 'OCR_PENDING' ||
             doc.indexingStatus === 'LIKELY_SCANNED' ||
+            doc.indexingStatus === 'PARTIAL' ||
             doc.indexingStatus === 'MIXED_CONTENT'
           ) {
-            nextSucceeded += 1;
+            nextPartial += 1;
             nextUnindexed += 1;
           } else {
             nextSucceeded += 1;
@@ -264,21 +439,32 @@ export function useLibraryState() {
         return {
           ...prev,
           state: isDone ? 'completed' : 'running',
+          phase: isDone ? 'completed' : 'extracting',
           processedFiles: nextProcessed,
           succeeded: nextSucceeded,
+          partial: nextPartial,
           failed: nextFailed,
           unindexed: nextUnindexed,
+          ocrSucceededPages: nextOcrSucceeded,
+          ocrFailedPages: nextOcrFailed,
+          ocrProcessedPages: nextOcrSucceeded + nextOcrFailed,
           currentDocument: isDone ? '' : documents[nextProcessed]?.relativePath ?? '',
           progressPercent:
             prev.totalFiles > 0 ? Math.round((nextProcessed / prev.totalFiles) * 100) : 100,
-          elapsedSeconds: Number((prev.elapsedSeconds + 0.25).toFixed(2)),
+          elapsedSeconds: Number((prev.elapsedSeconds + 0.2).toFixed(2)),
           errors: nextErrors,
         };
       });
-    }, 260);
+    }, 220);
 
     return () => window.clearTimeout(timer);
-  }, [isDesktopMode, indexingProgress.state, indexingProgress.processedFiles, indexingProgress.totalFiles, documents]);
+  }, [
+    isDesktopMode,
+    indexingProgress.state,
+    indexingProgress.processedFiles,
+    indexingProgress.totalFiles,
+    documents,
+  ]);
 
   const logActivity = (type: ActivityEvent['type'], description: string) => {
     setActivities((prev) => [
@@ -297,7 +483,7 @@ export function useLibraryState() {
       setBackendError(null);
       const chosen = await libraryBackendService.selectFolder();
       if (!chosen) return null;
-      setSettings((prev) => ({ ...prev, libraryRootPath: chosen }));
+      setSettingsState((prev) => ({ ...prev, libraryRootPath: chosen }));
       const diff = await libraryBackendService.scanFolder(chosen);
       logActivity(
         'index',
@@ -319,7 +505,7 @@ export function useLibraryState() {
         setBackendError(null);
         const snap = await libraryBackendService.startIndexing(settings.libraryRootPath);
         setIndexingProgress(snap);
-        logActivity('index', `Memulai indexing backend Python pada ${settings.libraryRootPath}`);
+        logActivity('index', `Memulai indexing + OCR offline pada ${settings.libraryRootPath}`);
       } catch (err) {
         setBackendError(err instanceof Error ? err.message : String(err));
       }
@@ -330,15 +516,26 @@ export function useLibraryState() {
     const totalEpub = documents.filter((d) => d.format === 'EPUB').length;
     setIndexingProgress({
       state: 'running',
+      phase: 'extracting',
       totalFiles: documents.length,
       totalPdf,
       totalEpub,
       processedFiles: 0,
       succeeded: 0,
+      partial: 0,
       failed: 0,
       unindexed: 0,
       skipped: 0,
+      ocrTotalPages: documents.reduce(
+        (acc, d) => acc + (d.ocrPages ?? 0) + (d.failedOcrPages ?? 0),
+        0,
+      ),
+      ocrProcessedPages: 0,
+      ocrSucceededPages: 0,
+      ocrFailedPages: 0,
+      ocrPendingDocuments: documents.filter((d) => d.indexingStatus === 'OCR_PENDING').length,
       currentDocument: documents[0]?.relativePath ?? '',
+      currentPage: 0,
       progressPercent: 0,
       elapsedSeconds: 0,
       duplicateCount: 0,
@@ -403,9 +600,15 @@ export function useLibraryState() {
     if (isDesktopMode) {
       try {
         setBackendError(null);
-        const snap = await libraryBackendService.retryFailed(settings.libraryRootPath);
-        setIndexingProgress(snap);
-        logActivity('index', 'Menjalankan ulang indexing dokumen yang sebelumnya gagal.');
+        if (docId) {
+          await libraryBackendService.reindexDocument(docId);
+          await refreshDesktopLibrary();
+          logActivity('index', `Menjalankan ulang indexing dokumen ID ${docId}.`);
+        } else {
+          const snap = await libraryBackendService.retryFailed(settings.libraryRootPath);
+          setIndexingProgress(snap);
+          logActivity('index', 'Menjalankan ulang indexing dokumen yang sebelumnya gagal.');
+        }
       } catch (err) {
         setBackendError(err instanceof Error ? err.message : String(err));
       }
@@ -418,6 +621,109 @@ export function useLibraryState() {
       'index',
       `Mencoba ulang (${targetName}) — pemrosesan ulang nyata dijalankan oleh backend Python desktop.`,
     );
+  };
+
+  const startOrRetryOcr = async (docId?: string, retryOnly = true) => {
+    if (isDesktopMode) {
+      try {
+        setBackendError(null);
+        const snap = retryOnly
+          ? await libraryBackendService.retryOcr(docId)
+          : await libraryBackendService.startOcr(docId);
+        setIndexingProgress(snap);
+        logActivity(
+          'index',
+          docId ? `Menjalankan OCR ulang untuk dokumen ID ${docId}.` : 'Menjalankan antrean OCR lokal.',
+        );
+      } catch (err) {
+        setBackendError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    const targetName = docId
+      ? documents.find((d) => d.id === docId)?.fileName ?? docId
+      : 'antrean OCR';
+    logActivity(
+      'index',
+      `Permintaan OCR (${targetName}) — OCR offline dijalankan menggunakan Tesseract lokal pada desktop Windows.`,
+    );
+  };
+
+  const toggleNeedsReview = async (docId: string) => {
+    const target = documents.find((d) => d.id === docId);
+    const nextValue = !target?.needsReview;
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === docId ? { ...d, needsReview: nextValue } : d)),
+    );
+    if (isDesktopMode) {
+      try {
+        await libraryBackendService.markNeedsReview(docId, nextValue);
+      } catch (err) {
+        setBackendError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const getDocumentErrors = async (docId: string): Promise<DocumentErrorItem[]> => {
+    const localDoc = documents.find((d) => d.id === docId);
+    if (!isDesktopMode) {
+      return localDoc?.errorDetails ?? [];
+    }
+    try {
+      return await libraryBackendService.getDocumentErrors(docId);
+    } catch {
+      return localDoc?.errorDetails ?? [];
+    }
+  };
+
+  const exportUnindexedCsv = async (targetDocs: LibraryDocument[]): Promise<void> => {
+    let csvContent: string;
+    if (isDesktopMode) {
+      csvContent = await libraryBackendService.exportUnindexedCsv();
+    } else {
+      const headers = [
+        'Nama File',
+        'Judul',
+        'Format',
+        'Lokasi File',
+        'Status',
+        'Status OCR',
+        'Total Halaman',
+        'Halaman Teks',
+        'Halaman OCR',
+        'Halaman Gagal',
+        'Perlu Diperiksa',
+        'Alasan / Detail Error',
+        'Percobaan Terakhir',
+      ];
+      const rows = targetDocs.map((d) => [
+        d.fileName,
+        d.title,
+        d.format,
+        d.relativePath,
+        d.indexingStatus,
+        d.ocrStatus ?? 'NOT_NEEDED',
+        d.totalPages,
+        d.extractedPages,
+        d.ocrPages ?? 0,
+        (d.failedExtractPages ?? 0) + (d.failedOcrPages ?? 0),
+        d.needsReview ? 'Ya' : 'Tidak',
+        d.indexingMessage,
+        d.lastAttemptAt ?? '',
+      ]);
+      csvContent = [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\n');
+    }
+
+    const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `dokumen-belum-terindeks-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    logActivity('import', `Mengekspor ${targetDocs.length} daftar dokumen belum terindeks ke CSV.`);
   };
 
   const loadDocumentDetailsForReader = async (
@@ -525,10 +831,12 @@ export function useLibraryState() {
         fileSizeBytes: file.size,
         totalPages: format === 'PDF' ? 1 : 0,
         extractedPages: 0,
+        ocrPages: 0,
         totalSections: 0,
-        indexingStatus: 'PENDING',
+        indexingStatus: 'QUEUED',
+        ocrStatus: 'NOT_NEEDED',
         indexingMessage:
-          'Ditambahkan melalui pratinjau browser. Ekstraksi penuh PyMuPDF / EbookLib dijalankan oleh backend Python desktop.',
+          'Ditambahkan melalui pratinjau browser. Ekstraksi teks & OCR lokal dijalankan oleh backend Python desktop.',
         indexedAt: null,
         modifiedAt: new Date(file.lastModified || Date.now()).toISOString(),
         isDemo: false,
@@ -549,6 +857,8 @@ export function useLibraryState() {
   return {
     isDesktopMode,
     desktopStats,
+    ocrCapabilities,
+    validationReport,
     backendError,
     clearBackendError: () => setBackendError(null),
     folders,
@@ -566,6 +876,10 @@ export function useLibraryState() {
     resumeIndexing,
     cancelIndexing,
     retryFailed,
+    startOrRetryOcr,
+    toggleNeedsReview,
+    getDocumentErrors,
+    exportUnindexedCsv,
     loadDocumentDetailsForReader,
     addBookmark,
     removeBookmark,

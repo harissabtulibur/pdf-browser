@@ -1,6 +1,7 @@
 -- UNIVERSAL OFFLINE LIBRARY — Shared Database Schema (Windows & Android)
 -- Database file: library.db
 -- Engine: SQLite 3.35+ with FTS5 enabled
+-- Schema Version: 3 (Phase 2 Addendum: Offline OCR, Indexing Errors, Metadata Fallback FTS5)
 
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
@@ -36,20 +37,33 @@ CREATE TABLE IF NOT EXISTS documents (
     file_size INTEGER NOT NULL DEFAULT 0,
     total_pages INTEGER NOT NULL DEFAULT 0,
     extracted_pages INTEGER NOT NULL DEFAULT 0,
+    ocr_pages INTEGER NOT NULL DEFAULT 0,
+    failed_extract_pages INTEGER NOT NULL DEFAULT 0,
+    failed_ocr_pages INTEGER NOT NULL DEFAULT 0,
+    pending_pages INTEGER NOT NULL DEFAULT 0,
     total_sections INTEGER NOT NULL DEFAULT 0,
     indexing_status TEXT NOT NULL CHECK (
         indexing_status IN (
+            'QUEUED',
+            'SCANNING',
+            'EXTRACTING',
+            'OCR_PENDING',
+            'OCR_PROCESSING',
+            'COMPLETED',
+            'PARTIAL',
+            'FAILED',
+            'PROTECTED',
+            'DRM_PROTECTED',
+            'MISSING',
+            'SKIPPED',
             'PENDING',
             'INDEXING',
             'TEXT_AVAILABLE',
             'LIKELY_SCANNED',
             'MIXED_CONTENT',
-            'PROTECTED',
-            'DRM_PROTECTED',
-            'ERROR',
-            'MISSING'
+            'ERROR'
         )
-    ) DEFAULT 'PENDING',
+    ) DEFAULT 'QUEUED',
     job_status TEXT NOT NULL CHECK (
         job_status IN (
             'QUEUED',
@@ -60,6 +74,20 @@ CREATE TABLE IF NOT EXISTS documents (
             'SKIPPED'
         )
     ) DEFAULT 'QUEUED',
+    ocr_status TEXT NOT NULL CHECK (
+        ocr_status IN (
+            'NOT_NEEDED',
+            'PENDING',
+            'RUNNING',
+            'COMPLETED',
+            'PARTIAL',
+            'FAILED',
+            'TESSERACT_MISSING'
+        )
+    ) DEFAULT 'NOT_NEEDED',
+    ocr_config_hash TEXT NOT NULL DEFAULT '',
+    needs_review INTEGER NOT NULL DEFAULT 0,
+    last_attempt_at TEXT,
     indexing_message TEXT,
     is_duplicate INTEGER NOT NULL DEFAULT 0,
     duplicate_of_path TEXT,
@@ -71,9 +99,37 @@ CREATE TABLE IF NOT EXISTS documents (
 CREATE INDEX IF NOT EXISTS idx_documents_format ON documents(format);
 CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(indexing_status);
 CREATE INDEX IF NOT EXISTS idx_documents_job_status ON documents(job_status);
+CREATE INDEX IF NOT EXISTS idx_documents_ocr_status ON documents(ocr_status);
 CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(file_hash);
 CREATE INDEX IF NOT EXISTS idx_documents_folder_id ON documents(folder_id);
 CREATE INDEX IF NOT EXISTS idx_documents_relative_path ON documents(relative_path);
+
+-- FTS5 Virtual Table for Layer B Metadata Fallback Search (title, author, folder/file path)
+CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
+    title,
+    author,
+    relative_path,
+    content='documents',
+    content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ai AFTER INSERT ON documents BEGIN
+    INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
+    VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ad AFTER DELETE ON documents BEGIN
+    INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
+    VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_documents_meta_au AFTER UPDATE ON documents BEGIN
+    INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
+    VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
+    INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
+    VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+END;
 
 -- 3. chapters (EPUB structure & nested subchapters)
 CREATE TABLE IF NOT EXISTS chapters (
@@ -90,26 +146,33 @@ CREATE TABLE IF NOT EXISTS chapters (
 
 CREATE INDEX IF NOT EXISTS idx_chapters_document_id ON chapters(document_id, section_order);
 
--- 4. pages (PDF page-level extraction tracking)
+-- 4. pages (PDF page-level text extraction + OCR tracking)
 CREATE TABLE IF NOT EXISTS pages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     page_number INTEGER NOT NULL,
     extracted_text TEXT NOT NULL DEFAULT '',
+    ocr_text TEXT NOT NULL DEFAULT '',
     extraction_status TEXT NOT NULL CHECK (
         extraction_status IN ('TEXT_OK', 'NO_TEXT', 'LOW_TEXT', 'ERROR')
     ),
+    ocr_status TEXT NOT NULL CHECK (
+        ocr_status IN ('NONE', 'PENDING', 'DONE', 'FAILED', 'SKIPPED')
+    ) DEFAULT 'NONE',
+    is_ocr_candidate INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT,
     UNIQUE (document_id, page_number)
 );
 
 CREATE INDEX IF NOT EXISTS idx_pages_document_page ON pages(document_id, page_number);
 
--- 5. content_chunks (unified search chunks for PDF pages and EPUB sections)
+-- 5. content_chunks (unified search chunks for PDF text/OCR pages and EPUB sections)
 CREATE TABLE IF NOT EXISTS content_chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE,
     chapter_id INTEGER REFERENCES chapters(id) ON DELETE CASCADE,
+    source_type TEXT NOT NULL CHECK (source_type IN ('TEXT', 'OCR')) DEFAULT 'TEXT',
     chunk_text TEXT NOT NULL,
     start_offset INTEGER NOT NULL DEFAULT 0,
     end_offset INTEGER NOT NULL DEFAULT 0
@@ -118,6 +181,7 @@ CREATE TABLE IF NOT EXISTS content_chunks (
 CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON content_chunks(document_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_page_id ON content_chunks(page_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_chapter_id ON content_chunks(chapter_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_source_type ON content_chunks(source_type);
 
 -- FTS5 Virtual Table synchronized via external content table (content_chunks)
 CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
@@ -127,7 +191,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
     tokenize='unicode61 remove_diacritics 2'
 );
 
--- Synchronization triggers so content_chunks and content_chunks_fts stay strictly in sync
 CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ai AFTER INSERT ON content_chunks BEGIN
     INSERT INTO content_chunks_fts(rowid, chunk_text)
     VALUES (new.id, new.chunk_text);
@@ -144,6 +207,36 @@ CREATE TRIGGER IF NOT EXISTS trg_content_chunks_au AFTER UPDATE ON content_chunk
     INSERT INTO content_chunks_fts(rowid, chunk_text)
     VALUES (new.id, new.chunk_text);
 END;
+
+-- 11. ocr_jobs (persistent per-page offline OCR queue)
+CREATE TABLE IF NOT EXISTS ocr_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    language TEXT NOT NULL DEFAULT 'ind+eng',
+    status TEXT NOT NULL CHECK (
+        status IN ('PENDING', 'PROCESSING', 'DONE', 'FAILED', 'SKIPPED')
+    ) DEFAULT 'PENDING',
+    error_message TEXT,
+    started_at TEXT,
+    completed_at TEXT,
+    UNIQUE (document_id, page_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ocr_jobs_status ON ocr_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_ocr_jobs_document_id ON ocr_jobs(document_id);
+
+-- 12. indexing_errors (detailed error diagnostics for unindexed/failed/partial documents)
+CREATE TABLE IF NOT EXISTS indexing_errors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE,
+    error_type TEXT NOT NULL,
+    error_message TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_indexing_errors_document_id ON indexing_errors(document_id);
 
 -- 6. bookmarks
 CREATE TABLE IF NOT EXISTS bookmarks (

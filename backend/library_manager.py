@@ -1,10 +1,26 @@
-"""High-level library statistics, document listings, details, bookmarks, and notes service."""
+"""High-level library statistics, document listings, error diagnostics, validation report, and CSV export."""
 from __future__ import annotations
 
+import csv
+import io
 from pathlib import Path
 from typing import Any
 
 from database import LibraryDatabase
+
+FULLY_INDEXED_STATUSES = ("COMPLETED", "TEXT_AVAILABLE")
+PROTECTED_STATUSES = ("PROTECTED", "DRM_PROTECTED")
+FAILED_STATUSES = ("FAILED", "ERROR")
+PARTIAL_STATUSES = ("PARTIAL", "MIXED_CONTENT")
+OCR_PENDING_STATUSES = ("OCR_PENDING", "OCR_PROCESSING", "LIKELY_SCANNED")
+
+
+def _safe_csv_cell(value: object) -> str:
+    """Prevent CSV spreadsheet formula injection while preserving plain values."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
 
 
 class LibraryManager:
@@ -19,14 +35,24 @@ class LibraryManager:
                     COUNT(*) AS total_documents,
                     COALESCE(SUM(CASE WHEN format = 'PDF' THEN 1 ELSE 0 END), 0) AS total_pdf,
                     COALESCE(SUM(CASE WHEN format = 'EPUB' THEN 1 ELSE 0 END), 0) AS total_epub,
-                    COALESCE(SUM(CASE WHEN indexing_status = 'TEXT_AVAILABLE' THEN 1 ELSE 0 END), 0) AS indexed_documents,
-                    COALESCE(SUM(CASE WHEN indexing_status IN ('LIKELY_SCANNED', 'MIXED_CONTENT', 'PROTECTED', 'DRM_PROTECTED', 'PENDING', 'INDEXING') THEN 1 ELSE 0 END), 0) AS unindexed_documents,
-                    COALESCE(SUM(CASE WHEN indexing_status = 'ERROR' THEN 1 ELSE 0 END), 0) AS error_documents,
-                    COALESCE(SUM(CASE WHEN is_duplicate = 1 THEN 1 ELSE 0 END), 0) AS duplicate_documents,
+                    COALESCE(SUM(CASE WHEN indexing_status IN ('COMPLETED', 'TEXT_AVAILABLE') THEN 1 ELSE 0 END), 0) AS indexed_documents,
+                    COALESCE(SUM(CASE WHEN indexing_status IN ('COMPLETED', 'TEXT_AVAILABLE') AND ocr_pages > 0 THEN 1 ELSE 0 END), 0) AS ocr_indexed_documents,
+                    COALESCE(SUM(CASE WHEN indexing_status NOT IN ('COMPLETED', 'TEXT_AVAILABLE') THEN 1 ELSE 0 END), 0) AS unindexed_documents,
+                    COALESCE(SUM(CASE WHEN indexing_status IN ('PARTIAL', 'MIXED_CONTENT') THEN 1 ELSE 0 END), 0) AS partial_documents,
+                    COALESCE(SUM(CASE WHEN indexing_status IN ('OCR_PENDING', 'OCR_PROCESSING', 'LIKELY_SCANNED') THEN 1 ELSE 0 END), 0) AS ocr_pending_documents,
+                    COALESCE(SUM(CASE WHEN indexing_status IN ('PROTECTED', 'DRM_PROTECTED') THEN 1 ELSE 0 END), 0) AS protected_documents,
+                    COALESCE(SUM(CASE WHEN indexing_status IN ('FAILED', 'ERROR') THEN 1 ELSE 0 END), 0) AS error_documents,
+                    COALESCE(SUM(CASE WHEN needs_review = 1 THEN 1 ELSE 0 END), 0) AS needs_review_documents,
+                    COALESCE(SUM(ocr_pages), 0) AS total_ocr_pages,
+                    COALESCE(SUM(pending_pages), 0) AS pending_ocr_pages,
+                    COALESCE(SUM(is_duplicate), 0) AS duplicate_documents,
                     COALESCE(SUM(file_size), 0) AS total_size_bytes
                 FROM documents
                 WHERE is_missing = 0
                 """
+            ).fetchone()
+            missing_row = conn.execute(
+                "SELECT COUNT(*) AS missing_documents FROM documents WHERE is_missing = 1 OR indexing_status = 'MISSING'"
             ).fetchone()
             folders = conn.execute(
                 "SELECT id, parent_id, folder_name, relative_path FROM folders ORDER BY relative_path ASC"
@@ -34,6 +60,7 @@ class LibraryManager:
             db_size = self.db.db_path.stat().st_size if self.db.db_path.exists() else 0
             return {
                 **dict(row),
+                "missing_documents": int(missing_row["missing_documents"]) if missing_row else 0,
                 "total_folders": len(folders),
                 "database_size_bytes": db_size,
                 "folders": [dict(f) for f in folders],
@@ -65,8 +92,11 @@ class LibraryManager:
                 d.id, d.folder_id, COALESCE(f.relative_path, '') AS folder_path,
                 d.title, COALESCE(d.author, 'Tidak Diketahui') AS author,
                 d.format, d.relative_path, d.file_hash, d.file_size,
-                d.total_pages, d.extracted_pages, d.total_sections,
-                d.indexing_status, d.job_status, COALESCE(d.indexing_message, '') AS indexing_message,
+                d.total_pages, d.extracted_pages, d.ocr_pages,
+                d.failed_extract_pages, d.failed_ocr_pages, d.pending_pages,
+                d.total_sections, d.indexing_status, d.job_status, d.ocr_status,
+                d.needs_review, d.last_attempt_at,
+                COALESCE(d.indexing_message, '') AS indexing_message,
                 d.is_duplicate, d.duplicate_of_path, d.indexed_at, d.modified_at
             FROM documents d
             LEFT JOIN folders f ON f.id = d.folder_id
@@ -91,13 +121,16 @@ class LibraryManager:
                     d.id, d.folder_id, COALESCE(f.relative_path, '') AS folder_path,
                     d.title, COALESCE(d.author, 'Tidak Diketahui') AS author,
                     d.format, d.relative_path, d.file_hash, d.file_size,
-                    d.total_pages, d.extracted_pages, d.total_sections,
-                    d.indexing_status, d.job_status, COALESCE(d.indexing_message, '') AS indexing_message,
+                    d.total_pages, d.extracted_pages, d.ocr_pages,
+                    d.failed_extract_pages, d.failed_ocr_pages, d.pending_pages,
+                    d.total_sections, d.indexing_status, d.job_status, d.ocr_status,
+                    d.needs_review, d.last_attempt_at,
+                    COALESCE(d.indexing_message, '') AS indexing_message,
                     d.indexed_at, d.modified_at
                 FROM documents d
                 LEFT JOIN folders f ON f.id = d.folder_id
-                WHERE d.is_missing = 0 AND d.indexing_status != 'TEXT_AVAILABLE'
-                ORDER BY d.modified_at DESC
+                WHERE d.indexing_status NOT IN ('COMPLETED', 'TEXT_AVAILABLE')
+                ORDER BY d.needs_review DESC, d.modified_at DESC
                 """
             ).fetchall()
             results = []
@@ -106,6 +139,119 @@ class LibraryManager:
                 item["file_name"] = Path(item["relative_path"]).name
                 results.append(item)
             return results
+
+    def get_document_errors(self, document_id: int) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT e.id, e.document_id, e.page_id, p.page_number,
+                       e.error_type, e.error_message, e.created_at
+                FROM indexing_errors e
+                LEFT JOIN pages p ON p.id = e.page_id
+                WHERE e.document_id = ?
+                ORDER BY e.created_at DESC, e.id DESC
+                """,
+                (document_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def mark_needs_review(self, document_id: int, needs_review: bool = True) -> dict[str, Any]:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE documents SET needs_review = ? WHERE id = ?",
+                (1 if needs_review else 0, document_id),
+            )
+            return {"document_id": document_id, "needs_review": needs_review}
+
+    def export_unindexed_csv_text(self) -> str:
+        """Build sanitized CSV string of all unindexed/partial/failed documents."""
+        docs = self.get_unindexed_documents()
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "Nama File",
+                "Judul",
+                "Format",
+                "Folder / Lokasi",
+                "Status",
+                "Status OCR",
+                "Total Halaman",
+                "Halaman Teks",
+                "Halaman OCR",
+                "Halaman Gagal",
+                "Perlu Diperiksa",
+                "Alasan / Error",
+                "Percobaan Terakhir",
+            ]
+        )
+        for d in docs:
+            failed_pages = int(d.get("failed_extract_pages") or 0) + int(
+                d.get("failed_ocr_pages") or 0
+            )
+            writer.writerow(
+                [
+                    _safe_csv_cell(d.get("file_name")),
+                    _safe_csv_cell(d.get("title")),
+                    _safe_csv_cell(d.get("format")),
+                    _safe_csv_cell(d.get("relative_path")),
+                    _safe_csv_cell(d.get("indexing_status")),
+                    _safe_csv_cell(d.get("ocr_status")),
+                    _safe_csv_cell(d.get("total_pages")),
+                    _safe_csv_cell(d.get("extracted_pages")),
+                    _safe_csv_cell(d.get("ocr_pages")),
+                    _safe_csv_cell(failed_pages),
+                    "Ya" if d.get("needs_review") else "Tidak",
+                    _safe_csv_cell(d.get("indexing_message")),
+                    _safe_csv_cell(d.get("last_attempt_at") or ""),
+                ]
+            )
+        return buf.getvalue()
+
+    def get_validation_report(self) -> dict[str, Any]:
+        """Run post-indexing integrity checks and compile the 10 required summary metrics."""
+        with self.db.connect() as conn:
+            summary = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_documents,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 AND indexing_status IN ('COMPLETED', 'TEXT_AVAILABLE') THEN 1 ELSE 0 END), 0) AS indexed_fully,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 AND ocr_pages > 0 THEN 1 ELSE 0 END), 0) AS indexed_via_ocr_docs,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 THEN ocr_pages ELSE 0 END), 0) AS indexed_via_ocr_pages,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 AND indexing_status IN ('PARTIAL', 'MIXED_CONTENT') THEN 1 ELSE 0 END), 0) AS partial_documents,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 AND indexing_status IN ('OCR_PENDING', 'OCR_PROCESSING', 'LIKELY_SCANNED') THEN 1 ELSE 0 END), 0) AS ocr_pending_documents,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 AND indexing_status IN ('FAILED', 'ERROR') THEN 1 ELSE 0 END), 0) AS failed_documents,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 AND indexing_status IN ('PROTECTED', 'DRM_PROTECTED') THEN 1 ELSE 0 END), 0) AS protected_documents,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 AND indexing_status = 'SKIPPED' THEN 1 ELSE 0 END), 0) AS skipped_documents,
+                    COALESCE(SUM(CASE WHEN is_missing = 1 OR indexing_status = 'MISSING' THEN 1 ELSE 0 END), 0) AS missing_documents,
+                    COALESCE(SUM(CASE WHEN is_missing = 0 AND indexing_status NOT IN ('COMPLETED', 'TEXT_AVAILABLE', 'PARTIAL', 'MIXED_CONTENT') THEN 1 ELSE 0 END), 0) AS unsearchable_content_documents
+                FROM documents
+                """
+            ).fetchone()
+
+            chunks_count = int(
+                conn.execute("SELECT COUNT(*) AS c FROM content_chunks").fetchone()["c"]
+            )
+            fts_count = int(
+                conn.execute("SELECT COUNT(*) AS c FROM content_chunks_fts").fetchone()["c"]
+            )
+            meta_fts_count = int(
+                conn.execute("SELECT COUNT(*) AS c FROM documents_metadata_fts").fetchone()["c"]
+            )
+            pending_jobs = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM ocr_jobs WHERE status IN ('PENDING', 'PROCESSING')"
+                ).fetchone()["c"]
+            )
+
+            return {
+                **dict(summary),
+                "content_chunks_count": chunks_count,
+                "content_fts_count": fts_count,
+                "metadata_fts_count": meta_fts_count,
+                "pending_ocr_jobs": pending_jobs,
+                "fts_in_sync": chunks_count == fts_count,
+            }
 
     def get_document_details(self, document_id: int) -> dict[str, Any] | None:
         with self.db.connect() as conn:
@@ -123,11 +269,13 @@ class LibraryManager:
                 return None
             doc_dict = dict(doc)
             doc_dict["file_name"] = Path(doc_dict["relative_path"]).name
+            doc_dict["errors"] = self.get_document_errors(document_id)
 
             if doc_dict["format"] == "PDF":
                 pages = conn.execute(
                     """
-                    SELECT page_number, extracted_text, extraction_status
+                    SELECT page_number, extracted_text, ocr_text, extraction_status,
+                           ocr_status, is_ocr_candidate, error_message
                     FROM pages
                     WHERE document_id = ?
                     ORDER BY page_number ASC

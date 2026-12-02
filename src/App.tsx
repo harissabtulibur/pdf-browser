@@ -17,12 +17,15 @@ import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { UnindexedPage } from './pages/UnindexedPage';
 import { DocumentReaderModal } from './reader/DocumentReaderModal';
+import { isDocumentIndexed } from './services/formatters';
 import { NavSection, ReaderTarget } from './types/library';
 
 export default function App() {
   const {
     isDesktopMode,
     desktopStats,
+    ocrCapabilities,
+    validationReport,
     backendError,
     clearBackendError,
     folders,
@@ -40,6 +43,10 @@ export default function App() {
     resumeIndexing,
     cancelIndexing,
     retryFailed,
+    startOrRetryOcr,
+    toggleNeedsReview,
+    getDocumentErrors,
+    exportUnindexedCsv,
     loadDocumentDetailsForReader,
     addBookmark,
     removeBookmark,
@@ -73,7 +80,7 @@ export default function App() {
     const addedCount = registerLocalPreviewFiles(files);
     if (addedCount > 0) {
       showToast(
-        `${addedCount} berkas PDF/EPUB ditambahkan ke daftar pratinjau. Ekstraksi teks penuh dilakukan oleh backend Python desktop.`,
+        `${addedCount} berkas PDF/EPUB ditambahkan ke daftar pratinjau. Ekstraksi teks & OCR lokal dijalankan oleh backend Python desktop.`,
       );
       setActiveNav('semua-dokumen');
     } else {
@@ -89,7 +96,7 @@ export default function App() {
     all: documents.length,
     pdf: documents.filter((d) => d.format === 'PDF').length,
     epub: documents.filter((d) => d.format === 'EPUB').length,
-    unindexed: documents.filter((d) => d.indexingStatus !== 'TEXT_AVAILABLE').length,
+    unindexed: documents.filter((d) => !isDocumentIndexed(d.indexingStatus)).length,
     bookmarks: bookmarks.length,
     notes: notes.length,
   };
@@ -137,6 +144,8 @@ export default function App() {
             <DashboardPage
               isDesktopMode={isDesktopMode}
               desktopStats={desktopStats}
+              ocrCapabilities={ocrCapabilities}
+              validationReport={validationReport}
               backendError={backendError}
               onDismissBackendError={clearBackendError}
               documents={documents}
@@ -158,6 +167,9 @@ export default function App() {
               onRetryFailed={() => {
                 void retryFailed();
               }}
+              onStartOcr={() => {
+                void startOrRetryOcr(undefined, false);
+              }}
               onSelectDesktopFolder={() => {
                 void selectAndScanDesktopFolder();
               }}
@@ -169,6 +181,7 @@ export default function App() {
 
           {activeNav === 'pencarian' && (
             <SearchPage
+              isDesktopMode={isDesktopMode}
               documents={documents}
               folders={folders}
               initialQuery={searchQuery}
@@ -182,6 +195,7 @@ export default function App() {
               title="Semua Dokumen"
               subtitle="Seluruh berkas PDF dan EPUB yang tercatat dalam perpustakaan lokal."
               documents={documents}
+              isDesktopMode={isDesktopMode}
               onOpenReader={handleOpenReader}
             />
           )}
@@ -189,9 +203,10 @@ export default function App() {
           {activeNav === 'pdf' && (
             <DocumentsPage
               title="Koleksi Dokumen PDF"
-              subtitle="Dokumen PDF dengan pelacakan ekstraksi teks per halaman (PyMuPDF)."
+              subtitle="Dokumen PDF dengan pelacakan ekstraksi teks per halaman (PyMuPDF) dan OCR lokal."
               documents={documents}
               forcedFormat="PDF"
+              isDesktopMode={isDesktopMode}
               onOpenReader={handleOpenReader}
             />
           )}
@@ -202,6 +217,7 @@ export default function App() {
               subtitle="Buku digital EPUB lengkap dengan struktur bab, subbab, dan identitas bagian."
               documents={documents}
               forcedFormat="EPUB"
+              isDesktopMode={isDesktopMode}
               onOpenReader={handleOpenReader}
             />
           )}
@@ -217,10 +233,20 @@ export default function App() {
           {activeNav === 'belum-terindeks' && (
             <UnindexedPage
               documents={documents}
+              folders={folders}
+              ocrCapabilities={ocrCapabilities}
               onOpenReader={handleOpenReader}
               onRetryIndex={(id) => {
                 void retryFailed(id);
               }}
+              onRetryOcr={(id) => {
+                void startOrRetryOcr(id, true);
+              }}
+              onToggleNeedsReview={(id) => {
+                void toggleNeedsReview(id);
+              }}
+              onGetDocumentErrors={getDocumentErrors}
+              onExportCsv={exportUnindexedCsv}
             />
           )}
 
@@ -266,6 +292,8 @@ export default function App() {
               settings={settings}
               onUpdateSettings={setSettings}
               totalDocs={documents.length}
+              ocrCapabilities={ocrCapabilities}
+              isDesktopMode={isDesktopMode}
             />
           )}
 

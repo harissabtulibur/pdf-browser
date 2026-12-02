@@ -16,11 +16,21 @@ export type NavSection =
 export type DocumentFormat = 'PDF' | 'EPUB';
 
 export type IndexingStatus =
+  | 'QUEUED'
+  | 'SCANNING'
+  | 'EXTRACTING'
+  | 'OCR_PENDING'
+  | 'OCR_PROCESSING'
+  | 'COMPLETED'
+  | 'PARTIAL'
+  | 'FAILED'
+  | 'PROTECTED'
+  | 'DRM_PROTECTED'
+  | 'MISSING'
+  | 'SKIPPED'
   | 'TEXT_AVAILABLE'
   | 'LIKELY_SCANNED'
   | 'MIXED_CONTENT'
-  | 'PROTECTED'
-  | 'DRM_PROTECTED'
   | 'ERROR'
   | 'PENDING';
 
@@ -34,17 +44,77 @@ export type JobStatus =
   | 'FAILED'
   | 'SKIPPED';
 
+export type OcrStatus =
+  | 'NOT_NEEDED'
+  | 'PENDING'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'PARTIAL'
+  | 'FAILED'
+  | 'TESSERACT_MISSING';
+
+export type OcrLanguage = 'ind' | 'eng' | 'ind+eng';
+
+export interface OcrCapabilities {
+  tesseract_installed: boolean;
+  tesseract_path: string | null;
+  installed_languages: string[];
+  has_ind: boolean;
+  has_eng: boolean;
+  missing_languages: string[];
+  ready: boolean;
+  notice: string;
+  install_instructions: string[];
+}
+
+export interface DocumentErrorItem {
+  id: number;
+  document_id: number;
+  page_id: number | null;
+  page_number?: number | null;
+  error_type: string;
+  error_message: string;
+  created_at: string;
+}
+
+export interface ValidationReport {
+  total_documents: number;
+  indexed_fully: number;
+  indexed_via_ocr_docs: number;
+  indexed_via_ocr_pages: number;
+  partial_documents: number;
+  ocr_pending_documents: number;
+  failed_documents: number;
+  protected_documents: number;
+  skipped_documents: number;
+  missing_documents: number;
+  unsearchable_content_documents: number;
+  content_chunks_count: number;
+  content_fts_count: number;
+  metadata_fts_count: number;
+  pending_ocr_jobs: number;
+  fts_in_sync: boolean;
+}
+
 export interface IndexingProgressSnapshot {
   state: 'idle' | 'running' | 'paused' | 'cancelled' | 'completed' | 'error';
+  phase?: 'idle' | 'scanning' | 'extracting' | 'ocr' | 'completed';
   totalFiles: number;
   totalPdf: number;
   totalEpub: number;
   processedFiles: number;
   succeeded: number;
+  partial?: number;
   failed: number;
   unindexed: number;
   skipped: number;
+  ocrTotalPages?: number;
+  ocrProcessedPages?: number;
+  ocrSucceededPages?: number;
+  ocrFailedPages?: number;
+  ocrPendingDocuments?: number;
   currentDocument: string;
+  currentPage?: number;
   progressPercent: number;
   elapsedSeconds: number;
   duplicateCount: number;
@@ -64,7 +134,11 @@ export interface FolderNode {
 export interface PdfPageContent {
   pageNumber: number;
   extractedText: string;
+  ocrText?: string;
   extractionStatus: ExtractionStatus;
+  ocrStatus?: 'NONE' | 'PENDING' | 'DONE' | 'FAILED' | 'SKIPPED';
+  isOcrCandidate?: boolean;
+  errorMessage?: string | null;
 }
 
 export interface EpubChapterContent {
@@ -90,9 +164,16 @@ export interface LibraryDocument {
   fileSizeBytes: number;
   totalPages: number;
   extractedPages: number;
+  ocrPages?: number;
+  failedExtractPages?: number;
+  failedOcrPages?: number;
+  pendingPages?: number;
   totalSections: number;
   indexingStatus: IndexingStatus;
   jobStatus?: JobStatus;
+  ocrStatus?: OcrStatus;
+  needsReview?: boolean;
+  lastAttemptAt?: string | null;
   isDuplicate?: boolean;
   duplicateOfPath?: string | null;
   indexingMessage: string;
@@ -101,7 +182,10 @@ export interface LibraryDocument {
   isDemo: boolean;
   pdfPages?: PdfPageContent[];
   epubChapters?: EpubChapterContent[];
+  errorDetails?: DocumentErrorItem[];
 }
+
+export type SearchMatchType = 'CONTENT' | 'OCR' | 'TITLE' | 'METADATA';
 
 export interface SearchFilters {
   query: string;
@@ -126,6 +210,9 @@ export interface SearchResultItem {
   sectionIdentifier?: string;
   snippet: string;
   score: number;
+  matchType: SearchMatchType;
+  isFallbackMatch?: boolean;
+  fallbackNotice?: string | null;
 }
 
 export interface BookmarkItem {
@@ -189,6 +276,13 @@ export interface AppSettings {
   batchSize: number;
   autoResume: boolean;
   autoIndexNew: boolean;
+  ocrEnabled: boolean;
+  ocrLanguage: OcrLanguage;
+  ocrDpi: 200 | 300;
+  ocrParallelWorkers: number;
+  ocrAuto: boolean;
+  ocrRetryFailed: boolean;
+  ocrMaxMemoryMb: number;
 }
 
 export interface ReaderTarget {

@@ -27,7 +27,7 @@ class DatabaseAndScannerTests(unittest.TestCase):
         db_path = self.tmp_path / "library.db"
         db = LibraryDatabase(db_path)
         version = db.initialize()
-        self.assertEqual(version, 2)
+        self.assertEqual(version, 3)
 
         with db.connect() as conn:
             cur = conn.execute(

@@ -20,6 +20,7 @@ import {
   BookmarkItem,
   LibraryDocument,
   NoteItem,
+  PdfPageContent,
   ReaderTarget,
   ReaderTheme,
 } from '../types/library';
@@ -77,16 +78,19 @@ export function DocumentReaderModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.id, target?.pageNumber, target?.chapterId]);
 
-  const activePdfPageObj = useMemo(() => {
+  const activePdfPageObj = useMemo<PdfPageContent | null>(() => {
     if (!doc || doc.format !== 'PDF') return null;
+    const isIndexedDoc =
+      doc.indexingStatus === 'TEXT_AVAILABLE' || doc.indexingStatus === 'COMPLETED';
     return (
       doc.pdfPages?.find((p) => p.pageNumber === pdfPage) ?? {
         pageNumber: pdfPage,
-        extractionStatus: doc.indexingStatus === 'TEXT_AVAILABLE' ? 'TEXT_OK' : 'NO_TEXT',
-        extractedText:
-          doc.indexingStatus === 'TEXT_AVAILABLE'
-            ? `Pratinjau halaman ${pdfPage} dari ${doc.totalPages} (${doc.title}). Pada aplikasi desktop Windows, berkas PDF asli dirender langsung per halaman dengan PDF.js / PDFium.`
-            : doc.indexingMessage,
+        extractionStatus: isIndexedDoc ? 'TEXT_OK' : 'NO_TEXT',
+        ocrStatus: 'NONE',
+        extractedText: isIndexedDoc
+          ? `Pratinjau halaman ${pdfPage} dari ${doc.totalPages} (${doc.title}). Pada aplikasi desktop Windows, berkas PDF asli dirender langsung per halaman dengan PDF.js / PDFium.`
+          : doc.indexingMessage,
+        ocrText: '',
       }
     );
   }, [doc, pdfPage]);
@@ -168,7 +172,9 @@ export function DocumentReaderModal({
   const pdfInDocMatches =
     doc.format === 'PDF' && inDocQuery.trim() && doc.pdfPages
       ? doc.pdfPages.filter((p) =>
-          p.extractedText.toLowerCase().includes(inDocQuery.trim().toLowerCase()),
+          `${p.extractedText}\n${p.ocrText ?? ''}`
+            .toLowerCase()
+            .includes(inDocQuery.trim().toLowerCase()),
         )
       : [];
 
@@ -402,20 +408,26 @@ export function DocumentReaderModal({
                     </div>
 
                     <div className="mt-6 space-y-4 font-serif-reader text-base leading-relaxed text-slate-800 dark:text-slate-200">
-                      {doc.indexingStatus === 'LIKELY_SCANNED' ? (
+                      {(doc.indexingStatus === 'LIKELY_SCANNED' ||
+                        doc.indexingStatus === 'OCR_PENDING') &&
+                      !activePdfPageObj?.ocrText ? (
                         <div className="rounded-md border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
                           <div className="flex items-center gap-2 font-semibold">
                             <FileText className="h-4 w-4" />
-                            <span>Dokumen PDF Hasil Pindai (Tanpa Lapisan Teks)</span>
+                            <span>Dokumen PDF Hasil Pindai (Menunggu OCR Offline)</span>
                           </div>
                           <p className="mt-2 text-xs leading-relaxed">
-                            Pada aplikasi desktop Windows, halaman citra asli tetap dirender penuh oleh PDFium/PDF.js meskipun belum diindeks untuk pencarian teks.
+                            Pada aplikasi desktop Windows, halaman citra asli tetap dirender penuh oleh PDFium/PDF.js, dan hasil OCR lokal akan disimpan ke indeks saat Tesseract tersedia.
                           </p>
                         </div>
                       ) : (
                         <p>
                           <HighlightText
-                            text={activePdfPageObj?.extractedText ?? ''}
+                            text={
+                              [activePdfPageObj?.extractedText, activePdfPageObj?.ocrText]
+                                .filter(Boolean)
+                                .join('\n\n') || doc.indexingMessage
+                            }
                             query={inDocQuery}
                           />
                         </p>
@@ -428,14 +440,21 @@ export function DocumentReaderModal({
               {showExtractedPanel && (
                 <aside className="hidden w-80 shrink-0 flex-col border-l border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 md:flex">
                   <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Panel Teks Ekstraksi Database
+                    Panel Teks Ekstraksi &amp; OCR Database
                   </h3>
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    Status halaman: {activePdfPageObj?.extractionStatus ?? 'NO_TEXT'}
+                    Ekstraksi: {activePdfPageObj?.extractionStatus ?? 'NO_TEXT'}
+                    {activePdfPageObj?.ocrStatus && activePdfPageObj.ocrStatus !== 'NONE'
+                      ? ` · OCR: ${activePdfPageObj.ocrStatus}`
+                      : ''}
                   </p>
                   <div className="mt-3 flex-1 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                     <HighlightText
-                      text={activePdfPageObj?.extractedText ?? 'Tidak ada teks terekstrak.'}
+                      text={
+                        [activePdfPageObj?.extractedText, activePdfPageObj?.ocrText]
+                          .filter(Boolean)
+                          .join('\n\n[Hasil OCR]\n') || 'Tidak ada teks terekstrak.'
+                      }
                       query={inDocQuery}
                     />
                   </div>

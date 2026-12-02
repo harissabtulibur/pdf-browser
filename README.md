@@ -4,19 +4,19 @@
 
 ---
 
-## Status Tahap Pengembangan (Saat Ini: Phase 2 — Backend Windows & Mesin Indexing)
+## Status Tahap Pengembangan (Phase 2 + Addendum — Full OCR, Fallback Search & Diagnostik)
 
 - **Sudah Tersedia & Berjalan di Pratinjau Web**:
   - Antarmuka lengkap berbahasa Indonesia dengan **Light Mode** dan **Dark Mode**.
   - Navigasi 13 menu lengkap (`Dashboard`, `Pencarian`, `Semua Dokumen`, `Folder`, `EPUB`, `PDF`, `Belum Terindeks`, `Riwayat Membaca`, `Bookmark`, `Catatan`, `Impor Perpustakaan`, `Pengaturan`, `Tentang Aplikasi`).
-  - Mesin pencarian sisi klien interaktif atas **DATA DEMO** (pencarian kata, frasa `"..."`, filter format/status/folder, pengurutan relevansi/nama/tanggal, pagination, highlight teks).
-  - Pratinjau **PDF Reader** & **EPUB Reader**, penyimpanan bookmark, catatan pribadi, riwayat membaca, serta kontrol simulasi **Start / Pause / Resume / Cancel / Retry**.
-- **Backend Windows & Integrasi Electron (Phase 2 — Siap Dijalankan Lokal)**:
-  - Skema `database/schema.sql` dan migrasi `001`–`002` pada `library.db` dengan **SQLite FTS5** dan sinkronisasi trigger otomatis.
-  - Modul Python (`backend/`): `scanner.py` (rekursif, SHA-256, duplikat, file baru/berubah/hilang, anti-symlink escape), `pdf_parser.py` (PyMuPDF per halaman, `TEXT_AVAILABLE`/`LIKELY_SCANNED`/`MIXED_CONTENT`/`PROTECTED`/`ERROR`), `epub_parser.py` (EbookLib + BeautifulSoup4 + fallback stdlib ZIP/OPF), `indexer.py` (antrean `QUEUED`/`PROCESSING`/`COMPLETED`/`PARTIAL`/`FAILED`/`SKIPPED`, pause/resume/cancel/retry, offset chunk tepat), `library_manager.py`, dan `main.py` (JSON-RPC stdio).
+  - Mesin pencarian dua lapisan atas **DATA DEMO** (`Content Match`, `OCR Match`, serta fallback `Title Match` / `Metadata Match` untuk dokumen gagal OCR/belum terindeks).
+  - Halaman **Daftar Dokumen Belum Terindeks** lengkap dengan 9 filter diagnostik, detail log error, salin lokasi file, tandai pemeriksaan, coba OCR/indeks ulang, dan ekspor ke CSV.
+  - Pengaturan **OCR Offline (Tesseract Lokal)** untuk bahasa `ind`/`eng`/`ind+eng`, DPI `200`/`300`, jumlah worker paralel, dan batas memori.
+- **Backend Windows & Integrasi Electron (Phase 2 + Addendum — Siap Dijalankan Lokal)**:
+  - Skema `database/schema.sql` dan migrasi `001`–`003` pada `library.db` dengan **SQLite FTS5** ganda (`content_chunks_fts` + `documents_metadata_fts`), tabel `ocr_jobs`, dan tabel `indexing_errors`.
+  - Modul Python (`backend/`): `scanner.py`, `pdf_parser.py` (klasifikasi kandidat OCR per halaman), `ocr_engine.py` (Tesseract OCR lokal + deteksi paket `ind`/`eng`), `epub_parser.py`, `indexer.py` (2 antrean terpisah: ekstraksi teks lalu OCR hemat RAM), `library_manager.py` (laporan validasi 10 metrik + ekspor CSV), `search.py` (pencarian 2 lapisan), dan `main.py` (JSON-RPC stdio).
   - Jembatan aman Electron IPC (`desktop/electron/main.ts`, `preload.ts`, `ipc/bridge.ts`) dengan `contextIsolation: true`, `sandbox: true`, validasi argumen IPC, serta pembatasan akses direktori hasil dialog pengguna.
-  - Layanan frontend `src/services/libraryBackendService.ts` untuk menghubungkan seluruh kontrol React ke backend Python ketika dijalankan di Electron Desktop.
-  - Lihat `backend/README.md` untuk panduan instalasi dependensi Python dan menjalankan pengujian lokal.
+  - Lihat `backend/README.md` untuk panduan instalasi Python serta pemasangan **Tesseract OCR offline (`ind` + `eng`)** di Windows.
 
 > **Catatan Penyesuaian Struktur Proyek**:
 > Pada lingkungan pratinjau Vite (termasuk Google AI Studio Build), titik masuk HTML dan kode sumber frontend berada di root (`/index.html` dan `/src/`). Untuk menjaga agar pratinjau dapat langsung dikompilasi tanpa duplikasi kode, frontend React utama ditempatkan di `/src/` dan disalin ke `desktop/renderer/dist/` saat proses build installer Windows.

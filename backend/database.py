@@ -10,7 +10,7 @@ from typing import Iterator
 
 logger = logging.getLogger("uol.database")
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 def _resolve_default_schema_dir() -> Path:
@@ -59,6 +59,13 @@ class LibraryDatabase:
         if column not in existing:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition};")
 
+    @staticmethod
+    def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        return row is not None
+
     def _upgrade_v1_to_v2_columns(self, conn: sqlite3.Connection) -> None:
         """Idempotently add Phase 2 columns when opening a pre-existing v1 library.db."""
         self._ensure_column(
@@ -69,11 +76,207 @@ class LibraryDatabase:
         )
         self._ensure_column(conn, "documents", "is_duplicate", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column(conn, "documents", "duplicate_of_path", "TEXT")
-        self._ensure_column(conn, "chapters", "subchapter_title", "TEXT")
+        if self._table_exists(conn, "chapters"):
+            self._ensure_column(conn, "chapters", "subchapter_title", "TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_documents_job_status ON documents(job_status);")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_documents_relative_path ON documents(relative_path);"
         )
+
+    def _upgrade_to_v3(self, conn: sqlite3.Connection) -> None:
+        """Idempotently upgrade v1/v2 schemas to v3 with OCR, error logging, and metadata FTS5."""
+        self._upgrade_v1_to_v2_columns(conn)
+
+        # Ensure v3 columns on documents
+        self._ensure_column(conn, "documents", "ocr_pages", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(conn, "documents", "failed_extract_pages", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(conn, "documents", "failed_ocr_pages", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(conn, "documents", "pending_pages", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(conn, "documents", "ocr_status", "TEXT NOT NULL DEFAULT 'NOT_NEEDED'")
+        self._ensure_column(conn, "documents", "ocr_config_hash", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column(conn, "documents", "needs_review", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(conn, "documents", "last_attempt_at", "TEXT")
+
+        # Ensure documents table CHECK constraint supports all v3 Addendum statuses
+        doc_ddl_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='documents'"
+        ).fetchone()
+        doc_ddl = str(doc_ddl_row["sql"]) if doc_ddl_row and doc_ddl_row["sql"] else ""
+        if "OCR_PENDING" not in doc_ddl:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.executescript(
+                """
+                DROP TRIGGER IF EXISTS trg_documents_meta_ai;
+                DROP TRIGGER IF EXISTS trg_documents_meta_ad;
+                DROP TRIGGER IF EXISTS trg_documents_meta_au;
+                CREATE TABLE documents_v3_tmp (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+                    title TEXT NOT NULL,
+                    author TEXT,
+                    format TEXT NOT NULL CHECK (format IN ('PDF', 'EPUB')),
+                    relative_path TEXT NOT NULL UNIQUE,
+                    file_hash TEXT NOT NULL,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    total_pages INTEGER NOT NULL DEFAULT 0,
+                    extracted_pages INTEGER NOT NULL DEFAULT 0,
+                    ocr_pages INTEGER NOT NULL DEFAULT 0,
+                    failed_extract_pages INTEGER NOT NULL DEFAULT 0,
+                    failed_ocr_pages INTEGER NOT NULL DEFAULT 0,
+                    pending_pages INTEGER NOT NULL DEFAULT 0,
+                    total_sections INTEGER NOT NULL DEFAULT 0,
+                    indexing_status TEXT NOT NULL CHECK (
+                        indexing_status IN (
+                            'QUEUED', 'SCANNING', 'EXTRACTING', 'OCR_PENDING', 'OCR_PROCESSING',
+                            'COMPLETED', 'PARTIAL', 'FAILED', 'PROTECTED', 'DRM_PROTECTED',
+                            'MISSING', 'SKIPPED', 'PENDING', 'INDEXING', 'TEXT_AVAILABLE',
+                            'LIKELY_SCANNED', 'MIXED_CONTENT', 'ERROR'
+                        )
+                    ) DEFAULT 'QUEUED',
+                    job_status TEXT NOT NULL CHECK (
+                        job_status IN ('QUEUED', 'PROCESSING', 'COMPLETED', 'PARTIAL', 'FAILED', 'SKIPPED')
+                    ) DEFAULT 'QUEUED',
+                    ocr_status TEXT NOT NULL CHECK (
+                        ocr_status IN ('NOT_NEEDED', 'PENDING', 'RUNNING', 'COMPLETED', 'PARTIAL', 'FAILED', 'TESSERACT_MISSING')
+                    ) DEFAULT 'NOT_NEEDED',
+                    ocr_config_hash TEXT NOT NULL DEFAULT '',
+                    needs_review INTEGER NOT NULL DEFAULT 0,
+                    last_attempt_at TEXT,
+                    indexing_message TEXT,
+                    is_duplicate INTEGER NOT NULL DEFAULT 0,
+                    duplicate_of_path TEXT,
+                    is_missing INTEGER NOT NULL DEFAULT 0,
+                    indexed_at TEXT,
+                    modified_at TEXT NOT NULL
+                );
+                INSERT INTO documents_v3_tmp (
+                    id, folder_id, title, author, format, relative_path, file_hash, file_size,
+                    total_pages, extracted_pages, ocr_pages, failed_extract_pages,
+                    failed_ocr_pages, pending_pages, total_sections, indexing_status,
+                    job_status, ocr_status, ocr_config_hash, needs_review, last_attempt_at,
+                    indexing_message, is_duplicate, duplicate_of_path, is_missing,
+                    indexed_at, modified_at
+                )
+                SELECT
+                    id, folder_id, title, author, format, relative_path, file_hash, file_size,
+                    total_pages, extracted_pages, ocr_pages, failed_extract_pages,
+                    failed_ocr_pages, pending_pages, total_sections, indexing_status,
+                    job_status, ocr_status, ocr_config_hash, needs_review, last_attempt_at,
+                    indexing_message, is_duplicate, duplicate_of_path, is_missing,
+                    indexed_at, modified_at
+                FROM documents;
+                DROP TABLE documents;
+                ALTER TABLE documents_v3_tmp RENAME TO documents;
+                CREATE INDEX IF NOT EXISTS idx_documents_format ON documents(format);
+                CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(indexing_status);
+                CREATE INDEX IF NOT EXISTS idx_documents_job_status ON documents(job_status);
+                CREATE INDEX IF NOT EXISTS idx_documents_ocr_status ON documents(ocr_status);
+                CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(file_hash);
+                CREATE INDEX IF NOT EXISTS idx_documents_folder_id ON documents(folder_id);
+                CREATE INDEX IF NOT EXISTS idx_documents_relative_path ON documents(relative_path);
+                """
+            )
+            conn.execute("PRAGMA foreign_keys = ON;")
+
+        # Ensure pages table exists & has v3 columns
+        if not self._table_exists(conn, "pages"):
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS pages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    page_number INTEGER NOT NULL,
+                    extracted_text TEXT NOT NULL DEFAULT '',
+                    ocr_text TEXT NOT NULL DEFAULT '',
+                    extraction_status TEXT NOT NULL CHECK (
+                        extraction_status IN ('TEXT_OK', 'NO_TEXT', 'LOW_TEXT', 'ERROR')
+                    ),
+                    ocr_status TEXT NOT NULL CHECK (
+                        ocr_status IN ('NONE', 'PENDING', 'DONE', 'FAILED', 'SKIPPED')
+                    ) DEFAULT 'NONE',
+                    is_ocr_candidate INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT,
+                    UNIQUE (document_id, page_number)
+                );
+                CREATE INDEX IF NOT EXISTS idx_pages_document_page ON pages(document_id, page_number);
+                """
+            )
+        else:
+            self._ensure_column(conn, "pages", "ocr_text", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "pages", "ocr_status", "TEXT NOT NULL DEFAULT 'NONE'")
+            self._ensure_column(conn, "pages", "is_ocr_candidate", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "pages", "error_message", "TEXT")
+
+        # Ensure content_chunks & FTS5 exist (especially when upgrading a minimal v1 DB)
+        if not self._table_exists(conn, "content_chunks"):
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS content_chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE,
+                    chapter_id INTEGER REFERENCES chapters(id) ON DELETE CASCADE,
+                    source_type TEXT NOT NULL CHECK (source_type IN ('TEXT', 'OCR')) DEFAULT 'TEXT',
+                    chunk_text TEXT NOT NULL,
+                    start_offset INTEGER NOT NULL DEFAULT 0,
+                    end_offset INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON content_chunks(document_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_page_id ON content_chunks(page_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_chapter_id ON content_chunks(chapter_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_source_type ON content_chunks(source_type);
+                CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
+                    chunk_text,
+                    content='content_chunks',
+                    content_rowid='id',
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ai AFTER INSERT ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(rowid, chunk_text) VALUES (new.id, new.chunk_text);
+                END;
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ad AFTER DELETE ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text) VALUES ('delete', old.id, old.chunk_text);
+                END;
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_au AFTER UPDATE ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text) VALUES ('delete', old.id, old.chunk_text);
+                    INSERT INTO content_chunks_fts(rowid, chunk_text) VALUES (new.id, new.chunk_text);
+                END;
+                """
+            )
+        else:
+            self._ensure_column(conn, "content_chunks", "source_type", "TEXT NOT NULL DEFAULT 'TEXT'")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_source_type ON content_chunks(source_type);")
+
+        # Ensure metadata fallback FTS5 table + triggers + initial backfill
+        meta_fts_existed = self._table_exists(conn, "documents_metadata_fts")
+        conn.executescript(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
+                title,
+                author,
+                relative_path,
+                content='documents',
+                content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2'
+            );
+            CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ai AFTER INSERT ON documents BEGIN
+                INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
+                VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ad AFTER DELETE ON documents BEGIN
+                INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
+                VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_documents_meta_au AFTER UPDATE ON documents BEGIN
+                INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
+                VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
+                INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
+                VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+            END;
+            """
+        )
+        if not meta_fts_existed:
+            conn.execute("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES('rebuild');")
 
     def initialize(self) -> int:
         """Open existing library.db (or create if absent) and apply pending migrations."""
@@ -89,8 +292,7 @@ class LibraryDatabase:
             if not has_schema_table:
                 conn.executescript(schema_file.read_text(encoding="utf-8"))
             else:
-                # Existing DB: verify Phase 2 columns exist before running SQL migrations
-                self._upgrade_v1_to_v2_columns(conn)
+                self._upgrade_to_v3(conn)
 
             applied_versions = {
                 row["version"]
@@ -107,6 +309,8 @@ class LibraryDatabase:
                             logger.info("Applying database migration: %s", migration_file.name)
                             if ver_num == 2:
                                 self._upgrade_v1_to_v2_columns(conn)
+                            elif ver_num == 3:
+                                self._upgrade_to_v3(conn)
                             conn.executescript(migration_file.read_text(encoding="utf-8"))
 
             row = conn.execute("SELECT COALESCE(MAX(version), 0) AS ver FROM schema_version").fetchone()
@@ -132,4 +336,5 @@ class LibraryDatabase:
         """Rebuild FTS5 index optimization and compact free pages."""
         with self.connect() as conn:
             conn.execute("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES('optimize');")
+            conn.execute("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES('optimize');")
             conn.execute("VACUUM;")

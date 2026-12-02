@@ -13,6 +13,19 @@ export interface UolDesktopBridge {
   getIndexingProgress?: () => Promise<unknown>;
   getUnindexedDocuments?: () => Promise<unknown>;
   getLibraryStatistics?: () => Promise<unknown>;
+  getOcrCapabilities?: () => Promise<unknown>;
+  getOcrSettings?: () => Promise<unknown>;
+  updateOcrSettings?: (settings: Record<string, unknown>) => Promise<unknown>;
+  startOcr?: (documentId?: number) => Promise<unknown>;
+  pauseOcr?: () => Promise<unknown>;
+  resumeOcr?: () => Promise<unknown>;
+  retryOcr?: (documentId?: number) => Promise<unknown>;
+  reindexDocument?: (documentId: number) => Promise<unknown>;
+  getDocumentErrors?: (documentId: number) => Promise<unknown>;
+  markNeedsReview?: (documentId: number, needsReview: boolean) => Promise<unknown>;
+  getValidationReport?: () => Promise<unknown>;
+  exportUnindexedCsv?: () => Promise<unknown>;
+  search?: (queryPayload: Record<string, unknown>) => Promise<unknown>;
 }
 
 declare global {

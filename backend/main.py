@@ -8,11 +8,17 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from database import LibraryDatabase
+from database import CURRENT_SCHEMA_VERSION, LibraryDatabase
 from exporter import export_library_package
 from importer import validate_library_package
 from indexer import LibraryIndexer
 from library_manager import LibraryManager
+from ocr_engine import (
+    capabilities_to_dict,
+    detect_tesseract_capabilities,
+    load_ocr_settings,
+    save_ocr_settings,
+)
 from scanner import scan_and_diff
 from search import SearchQuery, search_documents
 
@@ -39,7 +45,7 @@ def handle_command(
         return {"ok": False, "requestId": request_id, "error": message}
 
     if action == "ping":
-        return ok({"engine": "uol-python-backend", "schema_version": 2})
+        return ok({"engine": "uol-python-backend", "schema_version": CURRENT_SCHEMA_VERSION})
 
     if action == "scan_folder":
         folder_path = payload.get("folder_path")
@@ -108,6 +114,68 @@ def handle_command(
 
     if action == "get_library_statistics":
         return ok(manager.get_library_statistics())
+
+    if action == "get_ocr_capabilities":
+        ocr_settings = load_ocr_settings(db)
+        cap = detect_tesseract_capabilities(
+            requested_language=ocr_settings.language,
+            tesseract_cmd=indexer.tesseract_cmd,
+        )
+        return ok(capabilities_to_dict(cap))
+
+    if action == "get_ocr_settings":
+        return ok(asdict(load_ocr_settings(db)))
+
+    if action == "update_ocr_settings":
+        updated = save_ocr_settings(db, payload.get("settings") or payload)
+        return ok(asdict(updated))
+
+    if action == "start_ocr":
+        doc_id = payload.get("document_id")
+        progress = indexer.start_ocr_async(
+            document_id=int(doc_id) if doc_id is not None else None,
+            retry_failed=bool(payload.get("retry_failed", False)),
+        )
+        return ok(asdict(progress))
+
+    if action == "pause_ocr":
+        return ok(asdict(indexer.request_pause()))
+
+    if action == "resume_ocr":
+        return ok(asdict(indexer.request_resume()))
+
+    if action == "retry_ocr":
+        doc_id = payload.get("document_id")
+        progress = indexer.start_ocr_async(
+            document_id=int(doc_id) if doc_id is not None else None,
+            retry_failed=True,
+        )
+        return ok(asdict(progress))
+
+    if action == "reindex_document":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        result = indexer.reindex_document(int(doc_id), run_ocr=bool(payload.get("run_ocr", True)))
+        return ok(result)
+
+    if action == "get_document_errors":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(manager.get_document_errors(int(doc_id)))
+
+    if action == "mark_needs_review":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(manager.mark_needs_review(int(doc_id), bool(payload.get("needs_review", True))))
+
+    if action == "get_validation_report":
+        return ok(manager.get_validation_report())
+
+    if action == "export_unindexed_csv":
+        return ok({"csv": manager.export_unindexed_csv_text()})
 
     if action == "search":
         result = search_documents(

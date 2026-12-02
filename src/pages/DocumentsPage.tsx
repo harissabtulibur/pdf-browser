@@ -9,6 +9,7 @@ interface DocumentsPageProps {
   subtitle: string;
   documents: LibraryDocument[];
   forcedFormat?: DocumentFormat;
+  isDesktopMode?: boolean;
   onOpenReader: (target: ReaderTarget) => void;
 }
 
@@ -17,6 +18,7 @@ export function DocumentsPage({
   subtitle,
   documents,
   forcedFormat,
+  isDesktopMode = false,
   onOpenReader,
 }: DocumentsPageProps) {
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
@@ -47,7 +49,7 @@ export function DocumentsPage({
       <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800 sm:flex-row sm:items-end">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            DATA DEMO · {filtered.length} dokumen ditampilkan
+            {isDesktopMode ? 'KOLEKSI LOKAL' : 'DATA DEMO'} · {filtered.length} dokumen ditampilkan
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             {title}
@@ -155,7 +157,9 @@ export function DocumentsPage({
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums text-slate-600 dark:text-slate-300">
                     {doc.format === 'PDF'
-                      ? `${doc.extractedPages}/${doc.totalPages} hal`
+                      ? `${doc.extractedPages + (doc.ocrPages ?? 0)}/${doc.totalPages} hal${
+                          (doc.ocrPages ?? 0) > 0 ? ` (${doc.ocrPages} OCR)` : ''
+                        }`
                       : `${doc.totalSections} bab`}
                   </td>
                   <td className="px-4 py-3 text-right font-mono-data text-slate-600 dark:text-slate-400">

@@ -22,4 +22,22 @@ contextBridge.exposeInMainWorld('uolDesktop', {
   getIndexingProgress: () => invoke('get_indexing_progress'),
   getUnindexedDocuments: () => invoke('get_unindexed_documents'),
   getLibraryStatistics: () => invoke('get_library_statistics'),
+  getOcrCapabilities: () => invoke('get_ocr_capabilities'),
+  getOcrSettings: () => invoke('get_ocr_settings'),
+  updateOcrSettings: (settings: Record<string, unknown>) =>
+    invoke('update_ocr_settings', { settings }),
+  startOcr: (documentId?: number) =>
+    invoke('start_ocr', documentId !== undefined ? { document_id: documentId } : {}),
+  pauseOcr: () => invoke('pause_ocr'),
+  resumeOcr: () => invoke('resume_ocr'),
+  retryOcr: (documentId?: number) =>
+    invoke('retry_ocr', documentId !== undefined ? { document_id: documentId } : {}),
+  reindexDocument: (documentId: number) => invoke('reindex_document', { document_id: documentId }),
+  getDocumentErrors: (documentId: number) =>
+    invoke('get_document_errors', { document_id: documentId }),
+  markNeedsReview: (documentId: number, needsReview: boolean) =>
+    invoke('mark_needs_review', { document_id: documentId, needs_review: needsReview }),
+  getValidationReport: () => invoke('get_validation_report'),
+  exportUnindexedCsv: () => invoke('export_unindexed_csv'),
+  search: (queryPayload: Record<string, unknown>) => invoke('search', queryPayload),
 });

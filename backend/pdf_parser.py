@@ -1,4 +1,4 @@
-"""PDF text extraction and classification using PyMuPDF (without OCR)."""
+"""PDF text extraction and OCR candidate classification using PyMuPDF."""
 from __future__ import annotations
 
 import logging
@@ -16,13 +16,15 @@ class PdfExtractionReport:
     author: str | None
     total_pages: int
     extracted_pages: int
+    ocr_candidate_pages: int
+    failed_pages: int
     status: IndexingStatus
     message: str
     pages: list[PageExtractionResult]
 
 
 def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExtractionReport:
-    """Extract text page-by-page using PyMuPDF and classify document extractability."""
+    """Extract text page-by-page using PyMuPDF and classify pages needing offline OCR."""
     path = Path(file_path)
     try:
         import fitz  # PyMuPDF
@@ -33,6 +35,8 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
             author=None,
             total_pages=0,
             extracted_pages=0,
+            ocr_candidate_pages=0,
+            failed_pages=0,
             status=IndexingStatus.ERROR,
             message="Dependensi PyMuPDF (fitz) belum terpasang pada lingkungan Python.",
             pages=[],
@@ -47,6 +51,8 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
                     author=None,
                     total_pages=len(doc),
                     extracted_pages=0,
+                    ocr_candidate_pages=0,
+                    failed_pages=0,
                     status=IndexingStatus.PROTECTED,
                     message="Dokumen PDF dilindungi kata sandi atau pembatasan akses.",
                     pages=[],
@@ -58,6 +64,8 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
             total_pages = len(doc)
             text_pages_count = 0
             empty_pages_count = 0
+            ocr_candidate_count = 0
+            failed_pages_count = 0
 
             for idx in range(total_pages):
                 page = None
@@ -67,29 +75,38 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
                     char_count = len(raw_text)
                     if char_count >= min_meaningful_chars:
                         p_status = "TEXT_OK"
+                        is_ocr_candidate = False
                         text_pages_count += 1
                     elif char_count > 0:
-                        # Short pages (covers, tables, diagrams) remain searchable without error
+                        # Image-heavy page with little text (caption/header): keep short text AND schedule OCR enrichment
                         p_status = "LOW_TEXT"
+                        is_ocr_candidate = True
                         text_pages_count += 1
+                        ocr_candidate_count += 1
                     else:
                         p_status = "NO_TEXT"
+                        is_ocr_candidate = True
                         empty_pages_count += 1
+                        ocr_candidate_count += 1
 
                     pages_out.append(
                         PageExtractionResult(
                             page_number=idx + 1,
                             extracted_text=raw_text,
                             extraction_status=p_status,
+                            is_ocr_candidate=is_ocr_candidate,
                         )
                     )
                 except Exception as page_exc:
                     logger.warning("Gagal membaca halaman %d pada %s: %s", idx + 1, path, page_exc)
+                    failed_pages_count += 1
                     pages_out.append(
                         PageExtractionResult(
                             page_number=idx + 1,
                             extracted_text="",
                             extraction_status="ERROR",
+                            is_ocr_candidate=False,
+                            error_message=str(page_exc),
                         )
                     )
                 finally:
@@ -98,17 +115,20 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
             if total_pages == 0:
                 status = IndexingStatus.ERROR
                 message = "Berkas PDF kosong (0 halaman)."
-            elif text_pages_count == 0:
+            elif failed_pages_count == total_pages:
+                status = IndexingStatus.ERROR
+                message = f"Seluruh {total_pages} halaman gagal diekstrak."
+            elif text_pages_count == 0 and empty_pages_count > 0:
                 status = IndexingStatus.LIKELY_SCANNED
                 message = (
-                    f"Perkiraan berdasarkan ekstraksi teks (tanpa OCR): 0 dari {total_pages} halaman memiliki teks yang dapat dibaca. "
-                    "Kemungkinan PDF hasil pindai (scan/gambar)."
+                    f"0 dari {total_pages} halaman memiliki lapisan teks; "
+                    f"{ocr_candidate_count} halaman ditandai sebagai kandidat OCR offline."
                 )
-            elif empty_pages_count > 0:
+            elif empty_pages_count > 0 or ocr_candidate_count > 0 or failed_pages_count > 0:
                 status = IndexingStatus.MIXED_CONTENT
                 message = (
                     f"{text_pages_count} dari {total_pages} halaman memiliki teks, "
-                    f"{empty_pages_count} halaman tidak memiliki teks."
+                    f"{ocr_candidate_count} halaman dijadwalkan untuk OCR offline."
                 )
             else:
                 status = IndexingStatus.TEXT_AVAILABLE
@@ -119,6 +139,8 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
                 author=author,
                 total_pages=total_pages,
                 extracted_pages=text_pages_count,
+                ocr_candidate_pages=ocr_candidate_count,
+                failed_pages=failed_pages_count,
                 status=status,
                 message=message,
                 pages=pages_out,
@@ -130,6 +152,8 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
             author=None,
             total_pages=0,
             extracted_pages=0,
+            ocr_candidate_pages=0,
+            failed_pages=0,
             status=IndexingStatus.ERROR,
             message=f"Berkas PDF rusak atau gagal dibaca: {exc}",
             pages=[],

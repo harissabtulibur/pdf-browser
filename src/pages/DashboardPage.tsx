@@ -1,16 +1,18 @@
 import {
   AlertTriangle,
+  CheckCircle2,
   FolderPlus,
   PackageCheck,
   PackageOpen,
   Pause,
   Play,
   RotateCw,
+  ScanText,
   Search,
   Square,
 } from 'lucide-react';
 import { useRef } from 'react';
-import { formatBytes, formatDateTimeId } from '../services/formatters';
+import { formatBytes, formatDateTimeId, isDocumentIndexed } from '../services/formatters';
 import { BackendLibraryStatistics } from '../services/libraryBackendService';
 import {
   ActivityEvent,
@@ -18,11 +20,15 @@ import {
   IndexingProgressSnapshot,
   LibraryDocument,
   NavSection,
+  OcrCapabilities,
+  ValidationReport,
 } from '../types/library';
 
 interface DashboardPageProps {
   isDesktopMode: boolean;
   desktopStats: BackendLibraryStatistics | null;
+  ocrCapabilities: OcrCapabilities;
+  validationReport: ValidationReport;
   backendError: string | null;
   onDismissBackendError: () => void;
   documents: LibraryDocument[];
@@ -34,6 +40,7 @@ interface DashboardPageProps {
   onResumeIndexing: () => void;
   onCancelIndexing: () => void;
   onRetryFailed: () => void;
+  onStartOcr: () => void;
   onSelectDesktopFolder: () => void;
   onNavigate: (nav: NavSection) => void;
   onOpenExportModal: () => void;
@@ -43,6 +50,8 @@ interface DashboardPageProps {
 export function DashboardPage({
   isDesktopMode,
   desktopStats,
+  ocrCapabilities,
+  validationReport,
   backendError,
   onDismissBackendError,
   documents,
@@ -54,6 +63,7 @@ export function DashboardPage({
   onResumeIndexing,
   onCancelIndexing,
   onRetryFailed,
+  onStartOcr,
   onSelectDesktopFolder,
   onNavigate,
   onOpenExportModal,
@@ -73,16 +83,21 @@ export function DashboardPage({
   const indexedDocs =
     isDesktopMode && desktopStats
       ? desktopStats.indexed_documents
-      : documents.filter((d) => d.indexingStatus === 'TEXT_AVAILABLE').length;
+      : documents.filter((d) => isDocumentIndexed(d.indexingStatus)).length;
   const errorDocs =
     isDesktopMode && desktopStats
       ? desktopStats.error_documents
-      : documents.filter((d) => d.indexingStatus === 'ERROR').length;
+      : documents.filter(
+          (d) => d.indexingStatus === 'FAILED' || d.indexingStatus === 'ERROR',
+        ).length;
   const unindexedDocs =
     isDesktopMode && desktopStats
       ? desktopStats.unindexed_documents
       : documents.filter(
-          (d) => d.indexingStatus !== 'TEXT_AVAILABLE' && d.indexingStatus !== 'ERROR',
+          (d) =>
+            !isDocumentIndexed(d.indexingStatus) &&
+            d.indexingStatus !== 'FAILED' &&
+            d.indexingStatus !== 'ERROR',
         ).length;
   const totalFolders = isDesktopMode && desktopStats ? desktopStats.total_folders : folders.length;
   const totalBytes =
@@ -104,13 +119,32 @@ export function DashboardPage({
 
   const metrics = [
     { label: 'Total Dokumen', value: totalDocs.toLocaleString('id-ID'), sub: 'PDF & EPUB' },
-    { label: 'Dokumen PDF', value: totalPdf.toLocaleString('id-ID'), sub: 'PyMuPDF engine' },
+    { label: 'Dokumen PDF', value: totalPdf.toLocaleString('id-ID'), sub: 'PyMuPDF + OCR lokal' },
     { label: 'Dokumen EPUB', value: totalEpub.toLocaleString('id-ID'), sub: 'EbookLib engine' },
-    { label: 'Sudah Terindeks', value: indexedDocs.toLocaleString('id-ID'), sub: `${indexedPct}% siap dicari` },
-    { label: 'Belum Terindeks', value: unindexedDocs.toLocaleString('id-ID'), sub: 'Scan / Terproteksi / Pending' },
-    { label: 'Dokumen Error', value: errorDocs.toLocaleString('id-ID'), sub: 'Gagal dibaca' },
+    { label: 'Terindeks Penuh', value: indexedDocs.toLocaleString('id-ID'), sub: `${indexedPct}% siap dicari` },
+    { label: 'Menunggu OCR / Sebagian', value: unindexedDocs.toLocaleString('id-ID'), sub: 'Scan / Partial / Terproteksi' },
+    { label: 'Dokumen Gagal', value: errorDocs.toLocaleString('id-ID'), sub: 'Gagal dibaca / rusak' },
     { label: 'Total Folder', value: totalFolders.toLocaleString('id-ID'), sub: 'Struktur bertingkat' },
     { label: 'Ukuran Koleksi', value: formatBytes(totalBytes), sub: `library.db ${formatBytes(dbBytes)}` },
+  ];
+
+  const reportItems = [
+    { label: '1. Total Dokumen Ditemukan', value: validationReport.total_documents },
+    { label: '2. Terindeks Penuh (COMPLETED)', value: validationReport.indexed_fully },
+    {
+      label: '3. Terindeks via OCR (Dokumen / Halaman)',
+      value: `${validationReport.indexed_via_ocr_docs} / ${validationReport.indexed_via_ocr_pages} hal`,
+    },
+    { label: '4. Terindeks Sebagian (PARTIAL)', value: validationReport.partial_documents },
+    { label: '5. Menunggu OCR (OCR_PENDING)', value: validationReport.ocr_pending_documents },
+    { label: '6. Gagal Indeks (FAILED)', value: validationReport.failed_documents },
+    { label: '7. Terproteksi / DRM (PROTECTED)', value: validationReport.protected_documents },
+    { label: '8. Dilewati (SKIPPED)', value: validationReport.skipped_documents },
+    { label: '9. File Hilang (MISSING)', value: validationReport.missing_documents },
+    {
+      label: '10. Belum Bisa Dicari Isinya (Metadata Fallback)',
+      value: validationReport.unsearchable_content_documents,
+    },
   ];
 
   return (
@@ -157,14 +191,15 @@ export function DashboardPage({
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
             {isDesktopMode
-              ? 'DESKTOP MODE · BACKEND PYTHON + SQLITE FTS5 AKTIF'
-              : 'DATA DEMO · Pratinjau Browser (Jalankan via Electron untuk indexing file lokal)'}
+              ? 'DESKTOP MODE · BACKEND PYTHON + TESSERACT OCR LOKAL + SQLITE FTS5'
+              : 'DATA DEMO · Pratinjau Browser (Jalankan via Electron untuk indexing & OCR file lokal)'}
           </p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             Ringkasan Perpustakaan Digital
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Seluruh indeks teks disimpan lokal di <code className="font-mono-data">library.db</code> (SQLite FTS5) tanpa koneksi internet atau layanan AI.
+            Seluruh indeks teks, hasil OCR offline, dan metadata disimpan lokal di{' '}
+            <code className="font-mono-data">library.db</code> tanpa koneksi internet atau layanan cloud.
           </p>
         </div>
 
@@ -219,6 +254,28 @@ export function DashboardPage({
         </div>
       </div>
 
+      {/* Local Tesseract Capabilities Notice */}
+      {!ocrCapabilities.ready && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+            <div className="flex items-start gap-2.5">
+              <ScanText className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-1">
+                <div className="font-semibold">Pemberitahuan OCR Lokal (Tesseract Offline)</div>
+                <p className="leading-relaxed">{ocrCapabilities.notice}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('pengaturan')}
+              className="shrink-0 rounded-md border border-amber-300 bg-white px-3 py-1.5 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200"
+            >
+              Lihat Petunjuk OCR
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 8-Metric Clean Structural Grid */}
       <section aria-label="Statistik koleksi">
         <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800 sm:grid-cols-4">
@@ -236,16 +293,18 @@ export function DashboardPage({
         </div>
       </section>
 
-      {/* Progress Indexing & Format Distribution */}
+      {/* Progress Indexing & OCR + Recent Activities */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                {isDesktopMode ? 'Progress Indexing Backend' : 'Progress Indexing Koleksi (Simulasi DEMO)'}
+                {isDesktopMode
+                  ? 'Progress Antrean Ekstraksi & OCR Lokal'
+                  : 'Progress Indexing & OCR (Simulasi DEMO)'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Pemrosesan bertahap hemat RAM per dokumen dengan dukungan pause, resume, dan batal.
+                Antrean 1 mengekstrak teks PDF/EPUB; Antrean 2 menjalankan Tesseract OCR hanya pada halaman pindai.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -266,7 +325,7 @@ export function DashboardPage({
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <Play className="h-3.5 w-3.5" />
-                  <span>Lanjutkan Indexing</span>
+                  <span>Lanjutkan</span>
                 </button>
               )}
               {(isRunning || isPaused) && (
@@ -289,6 +348,16 @@ export function DashboardPage({
                   <span>{isDesktopMode ? 'Jalankan Indexing' : 'Jalankan Ulang (DEMO)'}</span>
                 </button>
               )}
+              {validationReport.pending_ocr_jobs > 0 && !isRunning && (
+                <button
+                  type="button"
+                  onClick={onStartOcr}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-sky-300 px-3 py-1.5 text-xs font-medium text-sky-800 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
+                >
+                  <ScanText className="h-3.5 w-3.5" />
+                  <span>Jalankan OCR ({validationReport.pending_ocr_jobs} hal)</span>
+                </button>
+              )}
               {indexingProgress.failed > 0 && !isRunning && (
                 <button
                   type="button"
@@ -306,16 +375,20 @@ export function DashboardPage({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="truncate">
                 {isRunning
-                  ? `Memproses: ${indexingProgress.currentDocument || 'Memindai...'}`
+                  ? indexingProgress.phase === 'ocr'
+                    ? `OCR Halaman ${indexingProgress.currentPage || 1}: ${indexingProgress.currentDocument}`
+                    : `Mengekstrak: ${indexingProgress.currentDocument || 'Memindai...'}`
                   : isPaused
                     ? `Dijeda pada ${indexingProgress.processedFiles}/${indexingProgress.totalFiles} dokumen`
                     : indexingProgress.state === 'cancelled'
                       ? 'Indexing dibatalkan oleh pengguna'
-                      : 'Pemeriksaan koleksi selesai'}
+                      : 'Pemeriksaan ekstraksi & OCR selesai'}
               </span>
               <span className="font-mono-data font-medium text-slate-900 dark:text-slate-100">
-                {indexingProgress.processedFiles} / {indexingProgress.totalFiles} ({progressPct}%) ·{' '}
-                {indexingProgress.elapsedSeconds.toFixed(1)}s
+                {indexingProgress.phase === 'ocr' && (indexingProgress.ocrTotalPages ?? 0) > 0
+                  ? `OCR ${indexingProgress.ocrProcessedPages ?? 0}/${indexingProgress.ocrTotalPages} hal`
+                  : `${indexingProgress.processedFiles} / ${indexingProgress.totalFiles} dok`}{' '}
+                ({progressPct}%) · {indexingProgress.elapsedSeconds.toFixed(1)}s
               </span>
             </div>
             <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
@@ -333,27 +406,27 @@ export function DashboardPage({
                 </div>
               </div>
               <div>
-                <div>PDF / EPUB</div>
-                <div className="font-mono-data font-semibold text-slate-900 dark:text-slate-100">
-                  {indexingProgress.totalPdf} / {indexingProgress.totalEpub}
-                </div>
-              </div>
-              <div>
                 <div>Berhasil</div>
                 <div className="font-mono-data font-semibold text-emerald-700 dark:text-emerald-400">
                   {indexingProgress.succeeded}
                 </div>
               </div>
               <div>
-                <div>Gagal</div>
-                <div className="font-mono-data font-semibold text-rose-700 dark:text-rose-400">
-                  {indexingProgress.failed}
+                <div>Sebagian</div>
+                <div className="font-mono-data font-semibold text-amber-700 dark:text-amber-400">
+                  {indexingProgress.partial ?? 0}
                 </div>
               </div>
               <div>
-                <div>Belum Terindeks</div>
-                <div className="font-mono-data font-semibold text-amber-700 dark:text-amber-400">
-                  {indexingProgress.unindexed}
+                <div>Hal OCR OK</div>
+                <div className="font-mono-data font-semibold text-sky-700 dark:text-sky-400">
+                  {indexingProgress.ocrSucceededPages ?? 0}
+                </div>
+              </div>
+              <div>
+                <div>Gagal</div>
+                <div className="font-mono-data font-semibold text-rose-700 dark:text-rose-400">
+                  {indexingProgress.failed}
                 </div>
               </div>
               <div>
@@ -373,17 +446,17 @@ export function DashboardPage({
               <div
                 style={{ width: `${indexedPct}%` }}
                 className="bg-emerald-600 dark:bg-emerald-500"
-                title={`Terindeks: ${indexedDocs}`}
+                title={`Terindeks penuh: ${indexedDocs}`}
               />
               <div
                 style={{ width: `${unindexedPct}%` }}
                 className="bg-amber-500"
-                title={`Belum terindeks: ${unindexedDocs}`}
+                title={`Menunggu OCR / Sebagian / Terproteksi: ${unindexedDocs}`}
               />
               <div
                 style={{ width: `${errorPct}%` }}
                 className="bg-rose-600"
-                title={`Error: ${errorDocs}`}
+                title={`Gagal: ${errorDocs}`}
               />
             </div>
             <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-slate-600 dark:text-slate-400">
@@ -393,11 +466,11 @@ export function DashboardPage({
               </span>
               <span className="inline-flex items-center gap-2 tabular-nums">
                 <span className="h-2.5 w-2.5 rounded-xs bg-amber-500" />
-                Belum Terindeks / Terproteksi ({unindexedDocs})
+                OCR Pending / Sebagian / Terproteksi ({unindexedDocs})
               </span>
               <span className="inline-flex items-center gap-2 tabular-nums">
                 <span className="h-2.5 w-2.5 rounded-xs bg-rose-600" />
-                Error ({errorDocs})
+                Gagal ({errorDocs})
               </span>
             </div>
           </div>
@@ -437,6 +510,59 @@ export function DashboardPage({
           )}
         </section>
       </div>
+
+      {/* Post-Indexing Validation & 10-Metric Final Report */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Validasi &amp; Laporan Akhir Indexing
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Rekonsiliasi hasil ekstraksi teks, OCR lokal, dokumen bermasalah, dan sinkronisasi tabel FTS5.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-xs">
+            <span
+              className={`inline-flex items-center gap-1.5 font-medium ${
+                validationReport.fts_in_sync
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>
+                {validationReport.fts_in_sync
+                  ? `FTS5 Sinkron (${validationReport.content_fts_count} chunk · ${validationReport.metadata_fts_count} metadata)`
+                  : 'FTS5 perlu sinkronisasi'}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('belum-terindeks')}
+              className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Buka Daftar Belum Terindeks
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
+          {reportItems.map((item) => (
+            <div
+              key={item.label}
+              className="rounded-md border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60"
+            >
+              <div className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                {item.label}
+              </div>
+              <div className="mt-1 font-mono-data text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                {item.value}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
