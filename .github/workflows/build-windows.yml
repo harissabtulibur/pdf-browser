@@ -35,11 +35,16 @@ jobs:
         run: npx --no-install vite build --base=./
 
       - name: Copy built renderer into desktop/renderer/dist
-        run: node -e "const fs = require('fs'); fs.mkdirSync('desktop/renderer/dist', { recursive: true }); fs.cpSync('dist', 'desktop/renderer/dist', { recursive: true, force: true });"
+        run: |
+          node -e "const fs = require('fs'); fs.mkdirSync('desktop/renderer/dist', { recursive: true }); fs.cpSync('dist', 'desktop/renderer/dist', { recursive: true, force: true });"
 
-      - name: Upgrade pip and install Python dependencies
+      - name: Upgrade pip
         working-directory: backend
-        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+        run: python -m pip install --upgrade pip
+
+      - name: Install Python dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
 
       - name: Run Python unit tests
         working-directory: backend
@@ -47,7 +52,8 @@ jobs:
 
       - name: Bundle Python backend with PyInstaller
         working-directory: backend
-        run: pyinstaller --onefile --noconsole --paths . --add-data "../database;database" --name uol-backend main.py
+        run: |
+          pyinstaller --onefile --noconsole --paths . --add-data "../database;database" --name uol-backend main.py
 
       - name: Install Electron dependencies
         working-directory: desktop
