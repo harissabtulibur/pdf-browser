@@ -1,0 +1,461 @@
+
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe
+cachedir: .pytest_cache
+rootdir: D:\a\pdf-browser\pdf-browser
+plugins: platformdirs-4.14.8
+collecting ... collected 87 items
+
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_chunk_text_respects_boundaries PASSED [  1%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_database_initializes_and_syncs_fts5 PASSED [  2%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_importer_blocks_path_traversal PASSED [  3%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_scanner_skips_unsupported_extensions PASSED [  4%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_01_ocr_available_in_installed_app_layout_without_env_override PASSED [  5%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_02_bundled_tesseract_executes_from_application_folder FAILED [  6%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_03_indonesian_language_available_and_missing_reports_clearly FAILED [  8%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_04_english_and_osd_languages_available FAILED [  9%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_05_ocr_indonesian_scanned_pdf FAILED [ 10%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_06_ocr_english_scanned_pdf FAILED [ 11%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_07_ocr_works_completely_offline_without_network FAILED [ 12%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_08_ocr_works_when_no_global_tesseract_and_path_is_empty FAILED [ 13%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_09_ocr_works_when_install_path_contains_spaces FAILED [ 14%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_10_ocr_results_indexed_searchable_in_fts5_without_rerunning_ocr FAILED [ 16%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_11_real_windows_bundled_tesseract_if_present PASSED [ 17%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_all_eight_document_types_ocr_and_six_search_cases PASSED [ 18%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_chunk_offsets_and_fts5_trigger_sync PASSED [ 19%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_epub_simple_multichapter_and_corrupt PASSED [ 20%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_pdf_classifications_text_empty_scanned_mixed_and_corrupt PASSED [ 21%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_resume_indexing_preserves_completed_and_finishes_queued PASSED [ 22%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_rpc_handle_command_operations PASSED [ 24%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_scanner_nested_folders_duplicates_changed_and_missing PASSED [ 25%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_tesseract_missing_and_ocr_resume PASSED [ 26%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_v1_to_v3_database_migration_preserves_existing_data PASSED [ 27%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_01_single_word_search PASSED [ 28%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_02_multi_word_and_combined_search PASSED [ 29%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_03_phrase_search PASSED [ 31%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_04_pdf_content_search PASSED [ 32%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_05_pdf_ocr_content_search PASSED [ 33%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_06_epub_chapter_and_subchapter_search PASSED [ 34%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_07_title_search PASSED [ 35%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_08_filename_search_including_underscores PASSED [ 36%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_09_metadata_fallback_on_failed_ocr_with_exact_notice PASSED [ 37%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_10_filter_pdf_and_epub PASSED [ 39%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_11_filter_folder_author_and_index_state PASSED [ 40%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_12_pagination_limit_offset_has_more PASSED [ 41%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_13_ranking_and_sorting_modes PASSED [ 42%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_14_snippet_and_matched_terms_without_raw_html PASSED [ 43%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_15_pdf_page_navigation_metadata PASSED [ 44%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_16_epub_chapter_navigation_has_no_fake_pages PASSED [ 45%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_17_missing_document_detection_and_relocation PASSED [ 47%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_18_special_characters_safe_sanitization PASSED [ 48%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_19_empty_too_short_and_empty_library_states PASSED [ 49%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_20_large_600_document_collection_and_search_history PASSED [ 50%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_21_windows_cp1252_json_stdio_and_database_reset PASSED [ 51%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_01_open_valid_pdf_metadata_and_file_info PASSED [ 52%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_02_pdf_byte_range_streaming_bounded_chunks PASSED [ 54%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_03_pdf_page_navigation_and_bounds PASSED [ 55%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_04_open_pdf_from_search_result_to_matched_page PASSED [ 56%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_05_metadata_fallback_opens_pdf_at_page_one PASSED [ 57%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_06_search_within_indexed_pdf_without_rerunning_ocr PASSED [ 58%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_07_search_within_ocr_pdf_and_unocr_scanned_pdf_notice PASSED [ 59%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_08_open_corrupt_or_missing_pdf_gracefully PASSED [ 60%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_09_open_encrypted_drm_epub_blocked_cleanly PASSED [ 62%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_10_open_valid_epub_cover_and_hierarchical_toc PASSED [ 63%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_11_stream_single_epub_chapter_with_cfi_and_subchapter PASSED [ 64%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_12_epub_chapter_prev_next_and_anchor_rewrites PASSED [ 65%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_13_epub_sanitizer_blocks_xss_and_external_links PASSED [ 66%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_14_epub_resource_lazy_image_and_traversal_protection PASSED [ 67%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_15_epub_formatting_settings_global_per_doc_and_reset PASSED [ 68%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_16_search_within_epub_across_chapters PASSED [ 70%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_17_bookmarks_crud_pdf_and_epub_persistence PASSED [ 71%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_18_notes_create_edit_list_delete_persistence PASSED [ 72%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_19_reading_history_and_resume_last_document PASSED [ 73%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_20_schema_v5_idempotent_migration_from_v4 PASSED [ 74%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_21_large_pdf_memory_bounded_streaming PASSED [ 75%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_22_large_epub_single_chapter_memory_bounded PASSED [ 77%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_23_reader_path_confinement_blocks_outside_library_root PASSED [ 78%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_24_windows_cp1252_safe_json_stdio_dispatch_all_phase4_actions PASSED [ 79%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_25_relocate_missing_document_restores_reader_access PASSED [ 80%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_26_resolve_real_path_and_direct_pdf_epub_reader_actions PASSED [ 81%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_27_direct_reader_validation_blocks_wrong_ext_and_json_rpc_dispatch PASSED [ 82%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_01_export_to_folder_structure_manifest_and_wal_free_db PASSED [ 83%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_02_export_to_streaming_zip_and_validate PASSED [ 85%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_03_selective_subfolder_export PASSED [ 86%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_04_import_folder_as_new_library_preserves_data_and_fts5 PASSED [ 87%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_05_import_zip_as_new_library PASSED [ 88%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_06_import_merge_handles_duplicates_conflicts_and_preserves_existing PASSED [ 89%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_07_reject_corrupt_zip_and_missing_components PASSED [ 90%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_08_reject_corrupt_db_and_protect_active_db PASSED [ 91%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_09_detect_missing_doc_and_hash_mismatch PASSED [ 93%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_10_block_path_traversal_in_manifest_and_zip PASSED [ 94%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_11_cancel_import_and_rollback_leaves_active_library_untouched PASSED [ 95%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_12_failed_or_cancelled_export_cleans_up_temp_artifacts PASSED [ 96%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_13_large_library_nested_streaming_export_and_import PASSED [ 97%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_14_fts5_out_of_sync_rebuilds_safely_without_losing_user_data PASSED [ 98%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_15_rpc_commands_for_export_import_and_fts_rebuild PASSED [100%]
+
+================================== FAILURES ===================================
+_ OcrBundlingTests.test_02_bundled_tesseract_executes_from_application_folder _
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_02_bundled_tesseract_executes_from_application_folder>
+
+    def test_02_bundled_tesseract_executes_from_application_folder(self) -> None:
+        ocr_dir = self.root / "resources" / "ocr"
+        shim_exe = _create_fake_bundled_ocr_dir(ocr_dir)
+    
+        with patch.dict(os.environ, {"UOL_OCR_DIR": str(ocr_dir), "UOL_TESSDATA_DIR": str(ocr_dir / "tessdata")}):
+            cap = detect_tesseract_capabilities("ind+eng", tesseract_cmd=str(shim_exe))
+    
+        self.assertTrue(cap.tesseract_installed)
+        self.assertTrue(cap.executable_ok)
+>       self.assertTrue(cap.ready)
+E       AssertionError: False is not true
+
+..\tests\test_ocr_bundling.py:258: AssertionError
+_ OcrBundlingTests.test_03_indonesian_language_available_and_missing_reports_clearly _
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_03_indonesian_language_available_and_missing_reports_clearly>
+
+    def test_03_indonesian_language_available_and_missing_reports_clearly(self) -> None:
+        ocr_ok = self.root / "ocr_ok"
+        shim_ok = _create_fake_bundled_ocr_dir(ocr_ok, with_ind=True, with_eng=True)
+        with patch.dict(os.environ, {"UOL_OCR_DIR": str(ocr_ok), "UOL_TESSDATA_DIR": str(ocr_ok / "tessdata")}):
+            cap_ok = detect_tesseract_capabilities("ind+eng", tesseract_cmd=str(shim_ok))
+>       self.assertTrue(cap_ok.has_ind)
+E       AssertionError: False is not true
+
+..\tests\test_ocr_bundling.py:267: AssertionError
+________ OcrBundlingTests.test_04_english_and_osd_languages_available _________
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_04_english_and_osd_languages_available>
+
+    def test_04_english_and_osd_languages_available(self) -> None:
+        ocr_dir = self.root / "resources" / "ocr"
+        shim_exe = _create_fake_bundled_ocr_dir(ocr_dir, with_ind=True, with_eng=True, with_osd=True)
+        with patch.dict(os.environ, {"UOL_OCR_DIR": str(ocr_dir), "UOL_TESSDATA_DIR": str(ocr_dir / "tessdata")}):
+            cap = detect_tesseract_capabilities("ind+eng", tesseract_cmd=str(shim_exe))
+    
+>       self.assertTrue(cap.has_eng)
+E       AssertionError: False is not true
+
+..\tests\test_ocr_bundling.py:290: AssertionError
+_____________ OcrBundlingTests.test_05_ocr_indonesian_scanned_pdf _____________
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_05_ocr_indonesian_scanned_pdf>
+
+    def test_05_ocr_indonesian_scanned_pdf(self) -> None:
+        ocr_dir = self.root / "resources" / "ocr"
+        shim_exe = _create_fake_bundled_ocr_dir(ocr_dir)
+        pdf_path = self.root / "ScanIndonesia.pdf"
+        pdf_path.write_bytes(create_minimal_pdf_bytes([""]))
+    
+        fake_mods = _install_fake_fitz_and_pil()
+        with (
+            patch.dict(sys.modules, fake_mods),
+            patch.dict(os.environ, {"UOL_OCR_DIR": str(ocr_dir), "UOL_TESSDATA_DIR": str(ocr_dir / "tessdata")}),
+        ):
+>           text = ocr_pdf_page(pdf_path, 1, language="ind", dpi=200, tesseract_cmd=str(shim_exe))
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+..\tests\test_ocr_bundling.py:306: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+pdf_path = WindowsPath('C:/Users/RUNNER~1/AppData/Local/Temp/tmprs7gnmjt/ScanIndonesia.pdf')
+page_number = 1, language = 'ind', dpi = 200
+tesseract_cmd = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmprs7gnmjt\\resources\\ocr\\tesseract.cmd'
+
+    def ocr_pdf_page(
+        pdf_path: str | Path,
+        page_number: int,
+        language: str = "ind+eng",
+        dpi: int = 200,
+        tesseract_cmd: str | None = None,
+    ) -> str:
+        """Render a single PDF page with PyMuPDF and run bundled offline Tesseract OCR."""
+        if language not in ALLOWED_OCR_LANGUAGES:
+            if not all(part in ("ind", "eng") for part in language.split("+") if part):
+                raise ValueError(f"Kode bahasa OCR tidak valid: {language}")
+        safe_dpi = max(150, min(300, int(dpi)))
+    
+        if find_tesseract_executable is not _ORIG_FIND_TESSERACT_EXECUTABLE:
+            exe_str = find_tesseract_executable(tesseract_cmd)
+            bundle = resolve_ocr_bundle_paths(exe_str) if exe_str else OcrBundlePaths(None, None, None, None, "missing")
+        else:
+            bundle = resolve_ocr_bundle_paths(tesseract_cmd)
+    
+        if bundle.executable is None or not bundle.executable.is_file():
+            raise RuntimeError(
+                "Komponen Tesseract OCR terbundel tidak ditemukan pada direktori aplikasi."
+            )
+        exe = str(bundle.executable)
+        env = _build_ocr_subprocess_env(bundle)
+        creation_flags = _subprocess_creation_flags()
+    
+        import fitz  # PyMuPDF
+        from PIL import Image, ImageOps
+    
+        pix = None
+        img = None
+        gray = None
+        buf = None
+        try:
+            with fitz.open(str(pdf_path)) as doc:
+                idx = page_number - 1
+                if idx < 0 or idx >= len(doc):
+                    raise IndexError(f"Nomor halaman {page_number} di luar batas dokumen.")
+                page = doc.load_page(idx)
+                pix = page.get_pixmap(dpi=safe_dpi, alpha=False)
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                pix = None  # release native pixmap RAM immediately
+    
+            gray = ImageOps.grayscale(img)
+            img.close()
+            img = None
+    
+            buf = io.BytesIO()
+            gray.save(buf, format="PNG")
+            cmd = [exe, "stdin", "stdout"]
+            if bundle.tessdata_dir is not None and bundle.tessdata_dir.is_dir():
+                cmd.extend(["--tessdata-dir", str(bundle.tessdata_dir)])
+            cmd.extend(["-l", language, "--dpi", str(safe_dpi)])
+    
+            proc = subprocess.run(
+                cmd,
+                input=buf.getvalue(),
+                capture_output=True,
+                timeout=60,
+                shell=False,
+                check=False,
+                env=env,
+                creationflags=creation_flags,
+            )
+            if proc.returncode != 0:
+                stderr_txt = proc.stderr.decode("utf-8", errors="replace").strip()
+>               raise RuntimeError(f"Tesseract gagal (kode {proc.returncode}): {stderr_txt}")
+E               RuntimeError: Tesseract gagal (kode 3): TESSDATA_PREFIX mismatch: C:\Users\RUNNER~1\AppData\Local\Temp\tmprs7gnmjt\resources\ocr\tessdata
+
+ocr_engine.py:599: RuntimeError
+______________ OcrBundlingTests.test_06_ocr_english_scanned_pdf _______________
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_06_ocr_english_scanned_pdf>
+
+    def test_06_ocr_english_scanned_pdf(self) -> None:
+        ocr_dir = self.root / "resources" / "ocr"
+        shim_exe = _create_fake_bundled_ocr_dir(ocr_dir)
+        pdf_path = self.root / "ScanEnglish.pdf"
+        pdf_path.write_bytes(create_minimal_pdf_bytes([""]))
+    
+        fake_mods = _install_fake_fitz_and_pil()
+        with (
+            patch.dict(sys.modules, fake_mods),
+            patch.dict(os.environ, {"UOL_OCR_DIR": str(ocr_dir), "UOL_TESSDATA_DIR": str(ocr_dir / "tessdata")}),
+        ):
+>           text = ocr_pdf_page(pdf_path, 1, language="eng", dpi=200, tesseract_cmd=str(shim_exe))
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+..\tests\test_ocr_bundling.py:321: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+pdf_path = WindowsPath('C:/Users/RUNNER~1/AppData/Local/Temp/tmpqginuv4v/ScanEnglish.pdf')
+page_number = 1, language = 'eng', dpi = 200
+tesseract_cmd = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpqginuv4v\\resources\\ocr\\tesseract.cmd'
+
+    def ocr_pdf_page(
+        pdf_path: str | Path,
+        page_number: int,
+        language: str = "ind+eng",
+        dpi: int = 200,
+        tesseract_cmd: str | None = None,
+    ) -> str:
+        """Render a single PDF page with PyMuPDF and run bundled offline Tesseract OCR."""
+        if language not in ALLOWED_OCR_LANGUAGES:
+            if not all(part in ("ind", "eng") for part in language.split("+") if part):
+                raise ValueError(f"Kode bahasa OCR tidak valid: {language}")
+        safe_dpi = max(150, min(300, int(dpi)))
+    
+        if find_tesseract_executable is not _ORIG_FIND_TESSERACT_EXECUTABLE:
+            exe_str = find_tesseract_executable(tesseract_cmd)
+            bundle = resolve_ocr_bundle_paths(exe_str) if exe_str else OcrBundlePaths(None, None, None, None, "missing")
+        else:
+            bundle = resolve_ocr_bundle_paths(tesseract_cmd)
+    
+        if bundle.executable is None or not bundle.executable.is_file():
+            raise RuntimeError(
+                "Komponen Tesseract OCR terbundel tidak ditemukan pada direktori aplikasi."
+            )
+        exe = str(bundle.executable)
+        env = _build_ocr_subprocess_env(bundle)
+        creation_flags = _subprocess_creation_flags()
+    
+        import fitz  # PyMuPDF
+        from PIL import Image, ImageOps
+    
+        pix = None
+        img = None
+        gray = None
+        buf = None
+        try:
+            with fitz.open(str(pdf_path)) as doc:
+                idx = page_number - 1
+                if idx < 0 or idx >= len(doc):
+                    raise IndexError(f"Nomor halaman {page_number} di luar batas dokumen.")
+                page = doc.load_page(idx)
+                pix = page.get_pixmap(dpi=safe_dpi, alpha=False)
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                pix = None  # release native pixmap RAM immediately
+    
+            gray = ImageOps.grayscale(img)
+            img.close()
+            img = None
+    
+            buf = io.BytesIO()
+            gray.save(buf, format="PNG")
+            cmd = [exe, "stdin", "stdout"]
+            if bundle.tessdata_dir is not None and bundle.tessdata_dir.is_dir():
+                cmd.extend(["--tessdata-dir", str(bundle.tessdata_dir)])
+            cmd.extend(["-l", language, "--dpi", str(safe_dpi)])
+    
+            proc = subprocess.run(
+                cmd,
+                input=buf.getvalue(),
+                capture_output=True,
+                timeout=60,
+                shell=False,
+                check=False,
+                env=env,
+                creationflags=creation_flags,
+            )
+            if proc.returncode != 0:
+                stderr_txt = proc.stderr.decode("utf-8", errors="replace").strip()
+>               raise RuntimeError(f"Tesseract gagal (kode {proc.returncode}): {stderr_txt}")
+E               RuntimeError: Tesseract gagal (kode 3): TESSDATA_PREFIX mismatch: C:\Users\RUNNER~1\AppData\Local\Temp\tmpqginuv4v\resources\ocr\tessdata
+
+ocr_engine.py:599: RuntimeError
+____ OcrBundlingTests.test_07_ocr_works_completely_offline_without_network ____
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_07_ocr_works_completely_offline_without_network>
+
+    def test_07_ocr_works_completely_offline_without_network(self) -> None:
+        ocr_dir = self.root / "resources" / "ocr"
+        shim_exe = _create_fake_bundled_ocr_dir(ocr_dir)
+        pdf_path = self.root / "OfflineScan.pdf"
+        pdf_path.write_bytes(create_minimal_pdf_bytes([""]))
+        fake_mods = _install_fake_fitz_and_pil()
+    
+        def _deny_network(*args, **kwargs):
+            raise OSError("Network access is disabled in offline mode")
+    
+        with (
+            patch("socket.socket", side_effect=_deny_network),
+            patch("socket.create_connection", side_effect=_deny_network),
+            patch.dict(sys.modules, fake_mods),
+            patch.dict(os.environ, {"UOL_OCR_DIR": str(ocr_dir), "UOL_TESSDATA_DIR": str(ocr_dir / "tessdata")}),
+        ):
+            cap = detect_tesseract_capabilities("ind+eng", tesseract_cmd=str(shim_exe))
+>           self.assertTrue(cap.ready)
+E           AssertionError: False is not true
+
+..\tests\test_ocr_bundling.py:342: AssertionError
+_ OcrBundlingTests.test_08_ocr_works_when_no_global_tesseract_and_path_is_empty _
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_08_ocr_works_when_no_global_tesseract_and_path_is_empty>
+
+    def test_08_ocr_works_when_no_global_tesseract_and_path_is_empty(self) -> None:
+        ocr_dir = self.root / "app_bundle" / "resources" / "ocr"
+        shim_exe = _create_fake_bundled_ocr_dir(ocr_dir)
+    
+        # Ensure global PATH lookup is never relied on and empty PATH still works via UOL_OCR_DIR
+        clean_env = {
+            "PATH": "",
+            "UOL_OCR_DIR": str(ocr_dir),
+            "UOL_TESSDATA_DIR": str(ocr_dir / "tessdata"),
+        }
+        with (
+            patch.dict(os.environ, clean_env, clear=True),
+            patch("shutil.which", return_value=None),
+            patch("ocr_engine._candidate_exe_names", return_value=("tesseract.cmd", "tesseract")),
+        ):
+            found = find_tesseract_executable()
+            self.assertEqual(Path(found).resolve(), shim_exe.resolve())
+            cap = detect_tesseract_capabilities("ind+eng")
+>           self.assertTrue(cap.ready)
+E           AssertionError: False is not true
+
+..\tests\test_ocr_bundling.py:364: AssertionError
+------------------------------ Captured log call ------------------------------
+WARNING  uol.ocr_engine:ocr_engine.py:385 Gagal memeriksa versi Tesseract terbundel (C:\Users\runneradmin\AppData\Local\Temp\tmpexilhhlv\app_bundle\resources\ocr\tesseract.cmd): [WinError 267] The directory name is invalid
+____ OcrBundlingTests.test_09_ocr_works_when_install_path_contains_spaces _____
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_09_ocr_works_when_install_path_contains_spaces>
+
+    def test_09_ocr_works_when_install_path_contains_spaces(self) -> None:
+        spaced_ocr_dir = self.root / "Program Files (x64)" / "Universal Offline Library" / "resources" / "ocr"
+        shim_exe = _create_fake_bundled_ocr_dir(
+            spaced_ocr_dir,
+            require_dll_in_path=True,
+            require_tessdata_dir=True,
+        )
+        log_file = self.root / "shim_log.txt"
+        pdf_path = self.root / "Folder Dengan Spasi" / "Dokumen Scan.pdf"
+        pdf_path.parent.mkdir(parents=True)
+        pdf_path.write_bytes(create_minimal_pdf_bytes([""]))
+        fake_mods = _install_fake_fitz_and_pil()
+    
+        with (
+            patch.dict(sys.modules, fake_mods),
+            patch.dict(
+                os.environ,
+                {
+                    "UOL_OCR_DIR": str(spaced_ocr_dir),
+                    "UOL_TESSDATA_DIR": str(spaced_ocr_dir / "tessdata"),
+                    "UOL_SHIM_LOG": str(log_file),
+                },
+            ),
+        ):
+            cap = detect_tesseract_capabilities("ind+eng", tesseract_cmd=str(shim_exe))
+>           self.assertTrue(cap.ready)
+E           AssertionError: False is not true
+
+..\tests\test_ocr_bundling.py:392: AssertionError
+_ OcrBundlingTests.test_10_ocr_results_indexed_searchable_in_fts5_without_rerunning_ocr _
+
+self = <test_ocr_bundling.OcrBundlingTests testMethod=test_10_ocr_results_indexed_searchable_in_fts5_without_rerunning_ocr>
+
+    def test_10_ocr_results_indexed_searchable_in_fts5_without_rerunning_ocr(self) -> None:
+        ocr_dir = self.root / "resources" / "ocr"
+        shim_exe = _create_fake_bundled_ocr_dir(ocr_dir)
+        lib_dir = self.root / "Koleksi"
+        lib_dir.mkdir()
+        scan_pdf = lib_dir / "Naskah Scan.pdf"
+        scan_pdf.write_bytes(create_minimal_pdf_bytes([""]))
+        fake_mods = _install_fake_fitz_and_pil()
+    
+        with (
+            patch.dict(sys.modules, fake_mods),
+            patch.dict(os.environ, {"UOL_OCR_DIR": str(ocr_dir), "UOL_TESSDATA_DIR": str(ocr_dir / "tessdata")}),
+        ):
+            indexer = LibraryIndexer(self.db, tesseract_cmd=str(shim_exe))
+            progress = indexer.index_folder(lib_dir)
+            self.assertEqual(progress.state, "completed")
+>           self.assertEqual(progress.ocr_succeeded_pages, 1)
+E           AssertionError: 0 != 1
+
+..\tests\test_ocr_bundling.py:417: AssertionError
+============================== warnings summary ===============================
+tests/test_ocr_bundling.py::OcrBundlingTests::test_11_real_windows_bundled_tesseract_if_present
+  C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\fitz\__init__.py:17: FutureWarning: The `fitz` API is deprecated and will be removed in future. Use `import pymupdf` instead.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_02_bundled_tesseract_executes_from_application_folder - AssertionError: False is not true
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_03_indonesian_language_available_and_missing_reports_clearly - AssertionError: False is not true
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_04_english_and_osd_languages_available - AssertionError: False is not true
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_05_ocr_indonesian_scanned_pdf - RuntimeError: Tesseract gagal (kode 3): TESSDATA_PREFIX mismatch: C:\Users\RUNNER~1\AppData\Local\Temp\tmprs7gnmjt\resources\ocr\tessdata
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_06_ocr_english_scanned_pdf - RuntimeError: Tesseract gagal (kode 3): TESSDATA_PREFIX mismatch: C:\Users\RUNNER~1\AppData\Local\Temp\tmpqginuv4v\resources\ocr\tessdata
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_07_ocr_works_completely_offline_without_network - AssertionError: False is not true
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_08_ocr_works_when_no_global_tesseract_and_path_is_empty - AssertionError: False is not true
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_09_ocr_works_when_install_path_contains_spaces - AssertionError: False is not true
+FAILED ..\tests\test_ocr_bundling.py::OcrBundlingTests::test_10_ocr_results_indexed_searchable_in_fts5_without_rerunning_ocr - AssertionError: 0 != 1
+================== 9 failed, 78 passed, 1 warning in 47.33s ===================
+Error: Process completed with exit code 1.

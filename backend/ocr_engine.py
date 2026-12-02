@@ -166,20 +166,30 @@ def _candidate_bundled_ocr_dirs() -> list[Path]:
     return dirs
 
 
+def _resolve_tessdata_dir(ocr_dir: Path) -> Path | None:
+    tess_env = os.environ.get("UOL_TESSDATA_DIR", "").strip()
+    if tess_env:
+        env_path = Path(tess_env)
+        if env_path.is_dir():
+            return env_path.resolve()
+    fallback = ocr_dir / "tessdata"
+    return fallback.resolve() if fallback.is_dir() else None
+
+
 def resolve_ocr_bundle_paths(tesseract_cmd: str | None = None) -> OcrBundlePaths:
     """Resolve bundled OCR executable, DLL directory, and tessdata directory without global PATH."""
     if tesseract_cmd:
         cand = Path(tesseract_cmd)
         if cand.is_file():
-            ocr_dir = cand.resolve().parent
+            resolved_exe = cand.resolve()
+            ocr_dir = resolved_exe.parent
             dll_dir = ocr_dir / "dll"
-            tess_env = os.environ.get("UOL_TESSDATA_DIR", "").strip()
-            tess_dir = Path(tess_env) if tess_env and Path(tess_env).is_dir() else (ocr_dir / "tessdata")
+            tess_dir = _resolve_tessdata_dir(ocr_dir)
             return OcrBundlePaths(
-                executable=cand.resolve(),
+                executable=resolved_exe,
                 ocr_dir=ocr_dir,
-                dll_dir=dll_dir if dll_dir.is_dir() else None,
-                tessdata_dir=tess_dir if tess_dir.is_dir() else None,
+                dll_dir=dll_dir.resolve() if dll_dir.is_dir() else None,
+                tessdata_dir=tess_dir,
                 source="override",
             )
         return OcrBundlePaths(
@@ -195,32 +205,29 @@ def resolve_ocr_bundle_paths(tesseract_cmd: str | None = None) -> OcrBundlePaths
         for exe_name in exe_names:
             cand = ocr_dir / exe_name
             if cand.is_file():
-                resolved_ocr_dir = cand.resolve().parent
+                resolved_exe = cand.resolve()
+                resolved_ocr_dir = resolved_exe.parent
                 dll_dir = resolved_ocr_dir / "dll"
-                tess_env = os.environ.get("UOL_TESSDATA_DIR", "").strip()
-                tess_dir = (
-                    Path(tess_env)
-                    if tess_env and Path(tess_env).is_dir()
-                    else (resolved_ocr_dir / "tessdata")
-                )
+                tess_dir = _resolve_tessdata_dir(resolved_ocr_dir)
                 return OcrBundlePaths(
-                    executable=cand.resolve(),
+                    executable=resolved_exe,
                     ocr_dir=resolved_ocr_dir,
-                    dll_dir=dll_dir if dll_dir.is_dir() else None,
-                    tessdata_dir=tess_dir if tess_dir.is_dir() else None,
+                    dll_dir=dll_dir.resolve() if dll_dir.is_dir() else None,
+                    tessdata_dir=tess_dir,
                     source="bundled",
                 )
 
     # Check if an ocr_dir exists even if executable is missing (helpful for partial/broken bundle error diagnostics)
     first_existing_dir = next((d for d in _candidate_bundled_ocr_dirs() if d.is_dir()), None)
     if first_existing_dir is not None:
-        dll_dir = first_existing_dir / "dll"
-        tess_dir = first_existing_dir / "tessdata"
+        resolved_first = first_existing_dir.resolve()
+        dll_dir = resolved_first / "dll"
+        tess_dir = _resolve_tessdata_dir(resolved_first)
         return OcrBundlePaths(
             executable=None,
-            ocr_dir=first_existing_dir,
-            dll_dir=dll_dir if dll_dir.is_dir() else None,
-            tessdata_dir=tess_dir if tess_dir.is_dir() else None,
+            ocr_dir=resolved_first,
+            dll_dir=dll_dir.resolve() if dll_dir.is_dir() else None,
+            tessdata_dir=tess_dir,
             source="missing",
         )
 
@@ -241,6 +248,23 @@ def find_tesseract_executable(tesseract_cmd: str | None = None) -> str | None:
     return None
 
 
+def _windows_system_root() -> str:
+    sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    if sys_root:
+        return sys_root
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            length = ctypes.windll.kernel32.GetWindowsDirectoryW(buf, len(buf))
+            if length:
+                return buf.value
+        except Exception:
+            pass
+    return r"C:\Windows"
+
+
 def _build_ocr_subprocess_env(bundle: OcrBundlePaths) -> dict[str, str]:
     """Build isolated subprocess environment with TESSDATA_PREFIX and bundled dll/ search paths."""
     env = os.environ.copy()
@@ -259,7 +283,63 @@ def _build_ocr_subprocess_env(bundle: OcrBundlePaths) -> dict[str, str]:
     if bundle.tessdata_dir is not None and bundle.tessdata_dir.is_dir():
         env["TESSDATA_PREFIX"] = str(bundle.tessdata_dir)
 
+    if sys.platform == "win32":
+        sys_root = next(
+            (v for k, v in env.items() if k.upper() == "SYSTEMROOT" and v),
+            "",
+        )
+        if not sys_root:
+            sys_root = _windows_system_root()
+            env["SystemRoot"] = sys_root
+        if not any(k.upper() == "COMSPEC" and v for k, v in env.items()):
+            comspec_cand = Path(sys_root) / "System32" / "cmd.exe"
+            if comspec_cand.is_file():
+                env["ComSpec"] = str(comspec_cand)
+
     return env
+
+
+def _run_ocr_subprocess(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    creation_flags: int,
+    timeout: int,
+    text: bool = False,
+    input_bytes: bytes | None = None,
+) -> subprocess.CompletedProcess:
+    """Run bundled OCR executable, wrapping Windows .cmd/.bat shims via ComSpec safely."""
+    if sys.platform == "win32" and cmd and Path(cmd[0]).suffix.lower() in (".cmd", ".bat"):
+        comspec = next(
+            (v for k, v in env.items() if k.upper() == "COMSPEC" and v),
+            "",
+        ) or os.path.join(_windows_system_root(), "System32", "cmd.exe")
+        inner_cmd = subprocess.list2cmdline(cmd)
+        cmd_line = f'"{comspec}" /d /s /c "{inner_cmd}"'
+        return subprocess.run(
+            cmd_line,
+            executable=comspec,
+            input=input_bytes,
+            capture_output=True,
+            text=text,
+            timeout=timeout,
+            shell=False,
+            check=False,
+            env=env,
+            creationflags=creation_flags,
+        )
+
+    return subprocess.run(
+        cmd,
+        input=input_bytes,
+        capture_output=True,
+        text=text,
+        timeout=timeout,
+        shell=False,
+        check=False,
+        env=env,
+        creationflags=creation_flags,
+    )
 
 
 def _subprocess_creation_flags() -> int:
@@ -364,15 +444,12 @@ def detect_tesseract_capabilities(
     # 1. Verify executable launches and inspect version
     version_str: str | None = None
     try:
-        ver_proc = subprocess.run(
+        ver_proc = _run_ocr_subprocess(
             [exe, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            shell=False,
-            check=False,
             env=env,
-            creationflags=creation_flags,
+            creation_flags=creation_flags,
+            timeout=10,
+            text=True,
         )
         if ver_proc.returncode != 0:
             stderr_msg = (ver_proc.stderr or ver_proc.stdout or "").strip()
@@ -413,31 +490,32 @@ def detect_tesseract_capabilities(
     cmd_list_langs.append("--list-langs")
 
     try:
-        proc = subprocess.run(
+        proc = _run_ocr_subprocess(
             cmd_list_langs,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            shell=False,
-            check=False,
             env=env,
-            creationflags=creation_flags,
+            creation_flags=creation_flags,
+            timeout=10,
+            text=True,
         )
-        combined = f"{proc.stdout}\n{proc.stderr}"
         langs: list[str] = []
-        for line in combined.splitlines():
-            tok = line.strip()
-            if not tok:
-                continue
-            low = tok.lower()
-            if low.startswith("list of available languages"):
-                continue
-            if low.startswith("error ") or low.startswith("failed "):
-                error_details.append(tok)
-                continue
-            langs.append(tok)
-        if proc.returncode != 0 and not langs:
-            error_details.append(f"--list-langs keluar dengan kode {proc.returncode}")
+        if proc.returncode != 0:
+            err_msg = (proc.stderr or proc.stdout or "").strip()
+            error_details.append(
+                err_msg or f"--list-langs keluar dengan kode {proc.returncode}"
+            )
+        else:
+            combined = f"{proc.stdout}\n{proc.stderr}"
+            for line in combined.splitlines():
+                tok = line.strip()
+                if not tok:
+                    continue
+                low = tok.lower()
+                if low.startswith("list of available languages"):
+                    continue
+                if low.startswith("error ") or low.startswith("failed "):
+                    error_details.append(tok)
+                    continue
+                langs.append(tok)
     except Exception as exc:
         logger.warning("Gagal memeriksa daftar bahasa Tesseract terbundel (%s): %s", exe, exc)
         return OcrCapabilities(
@@ -584,15 +662,13 @@ def ocr_pdf_page(
             cmd.extend(["--tessdata-dir", str(bundle.tessdata_dir)])
         cmd.extend(["-l", language, "--dpi", str(safe_dpi)])
 
-        proc = subprocess.run(
+        proc = _run_ocr_subprocess(
             cmd,
-            input=buf.getvalue(),
-            capture_output=True,
-            timeout=60,
-            shell=False,
-            check=False,
             env=env,
-            creationflags=creation_flags,
+            creation_flags=creation_flags,
+            timeout=60,
+            text=False,
+            input_bytes=buf.getvalue(),
         )
         if proc.returncode != 0:
             stderr_txt = proc.stderr.decode("utf-8", errors="replace").strip()
