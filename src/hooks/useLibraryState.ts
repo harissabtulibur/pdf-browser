@@ -922,6 +922,107 @@ export function useLibraryState() {
     [isDesktopMode, refreshDesktopLibrary],
   );
 
+  const resetDatabase = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    try {
+      setBackendError(null);
+      if (isDesktopMode) {
+        await libraryBackendService.resetDatabase();
+      }
+      setBookmarks([]);
+      setNotes([]);
+      setHistory([]);
+      setSearchHistory([]);
+      setDesktopAuthors([]);
+      setDocuments([]);
+      setFolders([]);
+      setDesktopStats(null);
+      setDesktopValidationReport(null);
+      setSettingsState((prev) => ({ ...prev, libraryRootPath: '' }));
+      setIndexingProgress({
+        state: 'idle',
+        phase: 'idle',
+        totalFiles: 0,
+        totalPdf: 0,
+        totalEpub: 0,
+        processedFiles: 0,
+        succeeded: 0,
+        partial: 0,
+        failed: 0,
+        unindexed: 0,
+        skipped: 0,
+        ocrTotalPages: 0,
+        ocrProcessedPages: 0,
+        ocrSucceededPages: 0,
+        ocrFailedPages: 0,
+        ocrPendingDocuments: 0,
+        currentDocument: '',
+        currentPage: 0,
+        progressPercent: 0,
+        elapsedSeconds: 0,
+        duplicateCount: 0,
+        newCount: 0,
+        changedCount: 0,
+        missingCount: 0,
+        errors: [],
+      });
+      try {
+        localStorage.removeItem(STORAGE_KEYS.bookmarks);
+        localStorage.removeItem(STORAGE_KEYS.notes);
+        localStorage.removeItem(STORAGE_KEYS.history);
+        localStorage.removeItem(STORAGE_KEYS.searchHistory);
+      } catch {
+        // Ignore storage restrictions
+      }
+      if (isDesktopMode) {
+        await refreshDesktopLibrary();
+      }
+      setActivities([
+        {
+          id: `act-${Date.now()}`,
+          type: 'index',
+          description: isDesktopMode
+            ? 'Database library.db berhasil dihapus dan dibuat ulang kosong (berkas asli di disk tetap aman).'
+            : 'Database pratinjau berhasil dikosongkan untuk pengujian ulang.',
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+      return {
+        ok: true,
+        message: isDesktopMode
+          ? 'Database library.db berhasil direset ke kondisi kosong. Berkas PDF/EPUB asli di disk tetap aman dan siap dipindai ulang.'
+          : 'Database pratinjau berhasil dikosongkan. Silakan tambahkan folder atau berkas baru untuk pengujian ulang.',
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBackendError(msg);
+      return { ok: false, message: msg };
+    }
+  }, [isDesktopMode, refreshDesktopLibrary]);
+
+  const optimizeDatabase = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    if (!isDesktopMode) {
+      return {
+        ok: true,
+        message:
+          'Optimasi FTS5 (content_chunks_fts + documents_metadata_fts + VACUUM) dijalankan otomatis pada SQLite desktop.',
+      };
+    }
+    try {
+      setBackendError(null);
+      await libraryBackendService.optimizeDatabase();
+      await refreshDesktopLibrary();
+      logActivity('index', 'Optimasi indeks FTS5 dan pemadatan (VACUUM) library.db selesai.');
+      return {
+        ok: true,
+        message: 'Optimasi FTS5 dan pemadatan (VACUUM) library.db selesai dijalankan.',
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBackendError(msg);
+      return { ok: false, message: msg };
+    }
+  }, [isDesktopMode, refreshDesktopLibrary]);
+
   const registerLocalPreviewFiles = (files: FileList) => {
     const newDocs: LibraryDocument[] = [];
     const newFolders = [...folders];
@@ -1014,6 +1115,8 @@ export function useLibraryState() {
     deleteSearchHistoryItem,
     clearSearchHistory,
     relocateMissingDocument,
+    resetDatabase,
+    optimizeDatabase,
     addBookmark,
     removeBookmark,
     addNote,

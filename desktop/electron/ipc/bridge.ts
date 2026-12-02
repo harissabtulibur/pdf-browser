@@ -49,6 +49,8 @@ const ALLOWED_ACTIONS = new Set([
   'relocate_document',
   'export_library',
   'validate_import',
+  'reset_database',
+  'optimize_database',
 ]);
 
 function isWithinAuthorizedRoot(candidatePath: string): boolean {
@@ -89,6 +91,11 @@ export function startPythonBackend(dbPath: string): void {
   pythonProc = spawn(command, [...args, '--db', dbPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
     shell: false,
+    env: {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUTF8: '1',
+    },
   });
 
   pythonProc.stdout.on('data', (chunk: Buffer) => {

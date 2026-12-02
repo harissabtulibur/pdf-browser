@@ -1,6 +1,8 @@
 """Automated Phase 3 test suite: 20 scenarios for offline FTS5 search, fallback, filters, pagination, navigation & scale."""
 from __future__ import annotations
 
+import io
+import json
 import sqlite3
 import sys
 import tempfile
@@ -19,7 +21,7 @@ from database import CURRENT_SCHEMA_VERSION, LibraryDatabase
 from generator import create_corrupted_file, create_epub_file, create_minimal_pdf_bytes
 from indexer import LibraryIndexer
 from library_manager import LibraryManager
-from main import handle_command
+from main import _serialize_json_line, handle_command
 from ocr_engine import OcrCapabilities
 from search import (
     FALLBACK_NOTICE_UNINDEXED,
@@ -481,6 +483,89 @@ class Phase3SearchTests(unittest.TestCase):
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='search_history'"
             ).fetchone()
             self.assertIsNotNone(sh_exists)
+
+    def test_21_windows_cp1252_json_stdio_and_database_reset(self) -> None:
+        # 1. Verify _serialize_json_line never triggers cp1252 UnicodeEncodeError on \x96 or Unicode
+        tricky_payload = {
+            "ok": True,
+            "requestId": 99,
+            "data": {
+                "snippet": "Bab I \x96 Pengantar Arsip \u2013 Dokumen Uji \u2713",
+                "title": "Buku Sejarah \x96 Nusantara",
+            },
+        }
+        serialized = _serialize_json_line(tricky_payload)
+        cp1252_buffer = io.BytesIO()
+        cp1252_writer = io.TextIOWrapper(cp1252_buffer, encoding="cp1252", errors="strict")
+        cp1252_writer.write(serialized + "\n")
+        cp1252_writer.flush()
+        decoded_json = json.loads(cp1252_buffer.getvalue().decode("cp1252").strip())
+        self.assertEqual(decoded_json["data"]["snippet"], tricky_payload["data"]["snippet"])
+        self.assertEqual(decoded_json["data"]["title"], tricky_payload["data"]["title"])
+
+        # 2. Verify reset_database wipes all indexed rows/FTS/history without deleting files on disk
+        indexer = LibraryIndexer(self.db)
+        manager = LibraryManager(self.db)
+        record_search_history(self.db, "komunikasi", 2)
+
+        sample_pdf = self.lib_dir / "Kuliah" / "Komunikasi Organisasi.pdf"
+        self.assertTrue(sample_pdf.is_file())
+
+        opt_res = handle_command({"action": "optimize_database", "requestId": 2}, self.db, indexer, manager)
+        self.assertTrue(opt_res["ok"])
+        self.assertTrue(opt_res["data"]["optimized"])
+
+        reset_res = handle_command({"action": "reset_database", "requestId": 3}, self.db, indexer, manager)
+        self.assertTrue(reset_res["ok"])
+        self.assertTrue(reset_res["data"]["reset"])
+        self.assertEqual(reset_res["data"]["schema_version"], CURRENT_SCHEMA_VERSION)
+
+        # Original files on disk must still exist untouched
+        self.assertTrue(sample_pdf.is_file())
+        self.assertTrue((self.lib_dir / "Teknologi" / "Jaringan Komputer.epub").is_file())
+
+        # Database must be cleanly empty with schema v4 ready for immediate re-testing
+        stats = manager.get_library_statistics()
+        self.assertEqual(stats["total_documents"], 0)
+        self.assertEqual(stats["total_folders"], 0)
+        self.assertEqual(stats["active_library_root"], "")
+        self.assertEqual(len(get_search_history(self.db)), 0)
+
+        empty_search = search_documents(self.db, SearchQuery(query="komunikasi"))
+        self.assertEqual(empty_search["status"], "empty_library")
+
+        # Re-index existing untouched folder cleanly right after reset
+        fake_fitz = _install_fake_fitz_module(
+            {
+                "Komunikasi Organisasi.pdf": [
+                    "Halaman pengantar mengenai struktur kepemimpinan.",
+                    "Komunikasi organisasi adalah proses penyampaian informasi terstruktur dalam tim kerja.",
+                    "Evaluasi efektivitas komunikasi organisasi dan koordinasi lintas divisi.",
+                ],
+                "Prasasti Kedukan Bukit.pdf": ["", ""],
+                "Sejarah_Kerajaan_Nusantara.pdf": [""],
+            }
+        )
+        fake_cap = OcrCapabilities(
+            tesseract_installed=True,
+            tesseract_path="tesseract",
+            installed_languages=["ind", "eng"],
+            has_ind=True,
+            has_eng=True,
+            missing_languages=[],
+            ready=True,
+            notice="OK",
+        )
+        with (
+            patch.dict(sys.modules, {"fitz": fake_fitz}),
+            patch("indexer.detect_tesseract_capabilities", return_value=fake_cap),
+            patch("indexer.ocr_pdf_page", return_value="Teks hasil OCR uji ulang."),
+        ):
+            indexer.index_folder(self.lib_dir)
+
+        reindexed_search = search_documents(self.db, SearchQuery(query='"komunikasi organisasi"'))
+        self.assertEqual(reindexed_search["status"], "ok")
+        self.assertEqual(reindexed_search["total"], 2)
 
 
 if __name__ == "__main__":

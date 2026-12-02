@@ -51,4 +51,6 @@ contextBridge.exposeInMainWorld('uolDesktop', {
   clearSearchHistory: () => invoke('clear_search_history'),
   relocateDocument: (documentId: number, newFilePath: string) =>
     invoke('relocate_document', { document_id: documentId, new_file_path: newFilePath }),
+  resetDatabase: () => invoke('reset_database'),
+  optimizeDatabase: () => invoke('optimize_database'),
 });

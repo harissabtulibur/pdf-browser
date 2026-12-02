@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, CheckCircle2 } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
   AppSettings,
@@ -15,6 +15,8 @@ interface SettingsPageProps {
   totalDocs: number;
   ocrCapabilities: OcrCapabilities;
   isDesktopMode: boolean;
+  onResetDatabase: () => Promise<{ ok: boolean; message: string }>;
+  onOptimizeDatabase: () => Promise<{ ok: boolean; message: string }>;
 }
 
 export function SettingsPage({
@@ -23,12 +25,17 @@ export function SettingsPage({
   totalDocs,
   ocrCapabilities,
   isDesktopMode,
+  onResetDatabase,
+  onOptimizeDatabase,
 }: SettingsPageProps) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isResettingDb, setIsResettingDb] = useState(false);
+  const [isOptimizingDb, setIsOptimizingDb] = useState(false);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
-    window.setTimeout(() => setNotice(null), 3500);
+    window.setTimeout(() => setNotice(null), 4000);
   };
 
   return (
@@ -414,7 +421,7 @@ export function SettingsPage({
           <div>
             <div className="text-slate-500 dark:text-slate-400">Versi Skema</div>
             <div className="mt-1 font-mono-data font-medium text-slate-900 dark:text-slate-100">
-              v3 (OCR + Metadata FTS5)
+              v4 (OCR + Metadata FTS5 + Riwayat)
             </div>
           </div>
           <div>
@@ -438,16 +445,78 @@ export function SettingsPage({
           </button>
           <button
             type="button"
-            onClick={() =>
-              showNotice(
-                'Optimasi FTS5 (content_chunks_fts + documents_metadata_fts + VACUUM) disiapkan di backend/database.py.',
-              )
-            }
-            className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            disabled={isOptimizingDb || isResettingDb}
+            onClick={() => {
+              void (async () => {
+                setIsOptimizingDb(true);
+                const res = await onOptimizeDatabase();
+                setIsOptimizingDb(false);
+                showNotice(res.message);
+              })();
+            }}
+            className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
           >
-            Optimasi Database
+            {isOptimizingDb ? 'Mengoptimasi...' : 'Optimasi Database'}
+          </button>
+          <button
+            type="button"
+            disabled={isResettingDb}
+            onClick={() => setConfirmResetOpen((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-rose-300 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Hapus / Reset Database</span>
           </button>
         </div>
+
+        {confirmResetOpen && (
+          <div
+            role="region"
+            aria-label="Konfirmasi reset database"
+            className="space-y-3 rounded-md border border-rose-200 bg-rose-50 p-4 text-xs text-rose-950 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-100"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <div className="space-y-1">
+                <div className="font-semibold">Konfirmasi Hapus &amp; Reset Database Lokal</div>
+                <p className="leading-relaxed">
+                  Tindakan ini akan menghapus seluruh data indeks teks, hasil OCR, daftar dokumen,
+                  riwayat pencarian, bookmark, dan catatan di <code className="font-mono-data">library.db</code>{' '}
+                  lalu membuat database kosong baru sehingga Anda dapat mengulang pengujian pemindaian dan indexing dari awal.
+                </p>
+                <p className="font-medium leading-relaxed">
+                  Berkas PDF dan EPUB asli Anda di folder penyimpanan tidak akan dihapus.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pl-6">
+              <button
+                type="button"
+                disabled={isResettingDb}
+                onClick={() => {
+                  void (async () => {
+                    setIsResettingDb(true);
+                    const res = await onResetDatabase();
+                    setIsResettingDb(false);
+                    setConfirmResetOpen(false);
+                    showNotice(res.message);
+                  })();
+                }}
+                className="rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 dark:bg-rose-500 dark:hover:bg-rose-600"
+              >
+                {isResettingDb ? 'Menghapus Database...' : 'Ya, Hapus & Reset Database'}
+              </button>
+              <button
+                type="button"
+                disabled={isResettingDb}
+                onClick={() => setConfirmResetOpen(false)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* F. Aplikasi */}

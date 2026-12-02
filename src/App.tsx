@@ -54,6 +54,8 @@ export default function App() {
     deleteSearchHistoryItem,
     clearSearchHistory,
     relocateMissingDocument,
+    resetDatabase,
+    optimizeDatabase,
     addBookmark,
     removeBookmark,
     addNote,
@@ -182,6 +184,11 @@ export default function App() {
               onNavigate={setActiveNav}
               onOpenExportModal={() => setExportModalOpen(true)}
               onFilesSelected={handleFilesSelected}
+              onResetDatabase={async () => {
+                const res = await resetDatabase();
+                showToast(res.message);
+                return res;
+              }}
             />
           )}
 
@@ -314,6 +321,16 @@ export default function App() {
               totalDocs={documents.length}
               ocrCapabilities={ocrCapabilities}
               isDesktopMode={isDesktopMode}
+              onResetDatabase={async () => {
+                const res = await resetDatabase();
+                showToast(res.message);
+                return res;
+              }}
+              onOptimizeDatabase={async () => {
+                const res = await optimizeDatabase();
+                showToast(res.message);
+                return res;
+              }}
             />
           )}
 

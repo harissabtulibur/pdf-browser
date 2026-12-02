@@ -33,6 +33,8 @@ export interface UolDesktopBridge {
   deleteSearchHistoryItem?: (historyId: number) => Promise<unknown>;
   clearSearchHistory?: () => Promise<unknown>;
   relocateDocument?: (documentId: number, newFilePath: string) => Promise<unknown>;
+  resetDatabase?: () => Promise<unknown>;
+  optimizeDatabase?: () => Promise<unknown>;
 }
 
 declare global {

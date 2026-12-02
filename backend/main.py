@@ -29,6 +29,33 @@ from search import (
     search_documents,
 )
 
+def _configure_utf8_stdio() -> None:
+    """Force UTF-8 with replacement on stdin/stdout/stderr to prevent Windows cp1252 crashes."""
+    for stream_name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def _serialize_json_line(payload: dict) -> str:
+    """Serialize RPC response as pure ASCII JSON so Windows cp1252 pipes never raise UnicodeEncodeError."""
+    try:
+        return json.dumps(payload, ensure_ascii=True)
+    except UnicodeEncodeError:
+        safe_err = str(payload.get("error") or "Kesalahan serialisasi respons.").encode(
+            "utf-8", errors="replace"
+        ).decode("utf-8")
+        return json.dumps(
+            {"ok": False, "requestId": payload.get("requestId"), "error": safe_err},
+            ensure_ascii=True,
+        )
+
+
+_configure_utf8_stdio()
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -249,10 +276,23 @@ def handle_command(
         report = validate_library_package(pkg_dir)
         return ok(asdict(report))
 
+    if action == "reset_database":
+        if not indexer.stop_and_reset(timeout_seconds=5.0):
+            return err(
+                "Proses indexing atau OCR masih berhenti. Silakan tunggu beberapa detik lalu coba lagi."
+            )
+        schema_ver = db.reset_database()
+        return ok({"reset": True, "schema_version": schema_ver})
+
+    if action == "optimize_database":
+        db.optimize()
+        return ok({"optimized": True})
+
     return err(f"Aksi tidak dikenal: {action}")
 
 
 def main() -> None:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Universal Offline Library Backend")
     parser.add_argument("--db", default="library.db", help="Path to SQLite library.db")
     args = parser.parse_args()
@@ -275,7 +315,7 @@ def main() -> None:
             response = handle_command(request, db, indexer, manager)
         except Exception as exc:
             response = {"ok": False, "requestId": req_id, "error": str(exc)}
-        sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+        sys.stdout.write(_serialize_json_line(response) + "\n")
         sys.stdout.flush()
 
 

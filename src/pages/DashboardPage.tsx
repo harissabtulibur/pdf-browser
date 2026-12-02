@@ -10,8 +10,9 @@ import {
   ScanText,
   Search,
   Square,
+  Trash2,
 } from 'lucide-react';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { formatBytes, formatDateTimeId, isDocumentIndexed } from '../services/formatters';
 import { BackendLibraryStatistics } from '../services/libraryBackendService';
 import {
@@ -45,6 +46,7 @@ interface DashboardPageProps {
   onNavigate: (nav: NavSection) => void;
   onOpenExportModal: () => void;
   onFilesSelected: (files: FileList) => void;
+  onResetDatabase: () => Promise<{ ok: boolean; message: string }>;
 }
 
 export function DashboardPage({
@@ -68,8 +70,11 @@ export function DashboardPage({
   onNavigate,
   onOpenExportModal,
   onFilesSelected,
+  onResetDatabase,
 }: DashboardPageProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isResettingDb, setIsResettingDb] = useState(false);
 
   const totalDocs = isDesktopMode && desktopStats ? desktopStats.total_documents : documents.length;
   const totalPdf =
@@ -251,8 +256,61 @@ export function DashboardPage({
             <PackageCheck className="h-3.5 w-3.5" />
             <span>Export Library</span>
           </button>
+          <button
+            type="button"
+            disabled={isResettingDb}
+            onClick={() => setConfirmResetOpen((prev) => !prev)}
+            className="inline-flex items-center gap-2 rounded-md border border-rose-200 bg-white px-3.5 py-2 text-xs font-medium whitespace-nowrap text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Reset Database</span>
+          </button>
         </div>
       </div>
+
+      {confirmResetOpen && (
+        <div
+          role="region"
+          aria-label="Konfirmasi reset database"
+          className="flex flex-col justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 p-4 text-xs text-rose-950 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-100 sm:flex-row sm:items-center"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <div>
+              <div className="font-semibold">Hapus &amp; Reset Database Lokal (library.db)?</div>
+              <p className="mt-0.5 leading-relaxed">
+                Seluruh daftar dokumen, indeks FTS5, hasil OCR, riwayat, bookmark, dan catatan di database akan dikosongkan untuk uji coba ulang.{' '}
+                <strong>Berkas PDF/EPUB asli di disk tidak akan dihapus.</strong>
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={isResettingDb}
+              onClick={() => {
+                void (async () => {
+                  setIsResettingDb(true);
+                  await onResetDatabase();
+                  setIsResettingDb(false);
+                  setConfirmResetOpen(false);
+                })();
+              }}
+              className="rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 dark:bg-rose-500 dark:hover:bg-rose-600"
+            >
+              {isResettingDb ? 'Menghapus...' : 'Ya, Reset Database'}
+            </button>
+            <button
+              type="button"
+              disabled={isResettingDb}
+              onClick={() => setConfirmResetOpen(false)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Batal
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Local Tesseract Capabilities Notice */}
       {!ocrCapabilities.ready && (

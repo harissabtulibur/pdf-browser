@@ -357,4 +357,51 @@ class LibraryDatabase:
         with self.connect() as conn:
             conn.execute("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES('optimize');")
             conn.execute("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES('optimize');")
+            conn.commit()
             conn.execute("VACUUM;")
+
+    def reset_database(self) -> int:
+        """Wipe all tables/FTS5 indexes inside library.db and recreate fresh v4 schema safely."""
+        with self.connect() as conn:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            triggers = [
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+                ).fetchall()
+            ]
+            for trig in triggers:
+                safe_name = str(trig).replace('"', '""')
+                conn.execute(f'DROP TRIGGER IF EXISTS "{safe_name}";')
+
+            views = [
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'view'"
+                ).fetchall()
+            ]
+            for view in views:
+                safe_name = str(view).replace('"', '""')
+                conn.execute(f'DROP VIEW IF EXISTS "{safe_name}";')
+
+            # Drop FTS5 virtual tables first so SQLite removes their shadow tables cleanly
+            for fts_table in ("content_chunks_fts", "documents_metadata_fts"):
+                conn.execute(f"DROP TABLE IF EXISTS {fts_table};")
+
+            tables = [
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            ]
+            for tbl in tables:
+                safe_name = str(tbl).replace('"', '""')
+                conn.execute(f'DROP TABLE IF EXISTS "{safe_name}";')
+
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.commit()
+            conn.execute("VACUUM;")
+
+        return self.initialize()
+

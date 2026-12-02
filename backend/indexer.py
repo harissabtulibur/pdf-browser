@@ -168,6 +168,23 @@ class LibraryIndexer:
             return self._update_progress(state="cancelled")
         return self.get_progress()
 
+    def stop_and_reset(self, timeout_seconds: float = 5.0) -> bool:
+        """Cancel any active worker thread, wait for completion, and reset progress state."""
+        self._cancel_requested = True
+        self._pause_event.set()
+        worker = self._worker_thread
+        if worker and worker.is_alive() and threading.current_thread() is not worker:
+            worker.join(timeout=timeout_seconds)
+        if worker and worker.is_alive():
+            return False
+        with self._lock:
+            self._worker_thread = None
+            self._cancel_requested = False
+            self._start_time = None
+            self._active_root = None
+            self.progress = IndexingProgress()
+        return True
+
     def start_async(
         self,
         root_folder: str | Path,

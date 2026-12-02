@@ -502,6 +502,11 @@ export const libraryBackendService = {
 
   clearSearchHistory: (): Promise<{ cleared: boolean }> => callBackend('clear_search_history'),
 
+  resetDatabase: (): Promise<{ reset: boolean; schema_version: number }> =>
+    callBackend('reset_database'),
+
+  optimizeDatabase: (): Promise<{ optimized: boolean }> => callBackend('optimize_database'),
+
   search: async (
     filters: SearchFilters,
     limit = 20,
