@@ -20,7 +20,14 @@ from ocr_engine import (
     save_ocr_settings,
 )
 from scanner import scan_and_diff
-from search import SearchQuery, search_documents
+from search import (
+    SearchQuery,
+    clear_search_history,
+    delete_search_history_item,
+    get_search_history,
+    record_search_history,
+    search_documents,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -184,13 +191,48 @@ def handle_command(
                 query=str(payload.get("query", "")),
                 format_filter=payload.get("format"),
                 status_filter=payload.get("status"),
+                index_filter=payload.get("index_filter"),
                 folder_prefix=payload.get("folder"),
+                author_filter=payload.get("author"),
                 sort_by=str(payload.get("sort_by", "relevance")),
-                limit=int(payload.get("limit", 25)),
+                include_missing=bool(payload.get("include_missing", False)),
+                limit=int(payload.get("limit", 20)),
                 offset=int(payload.get("offset", 0)),
             ),
         )
         return ok(result)
+
+    if action == "get_search_facets":
+        return ok(manager.get_search_facets())
+
+    if action == "get_search_history":
+        return ok(get_search_history(db, limit=int(payload.get("limit", 15))))
+
+    if action == "record_search_history":
+        saved = record_search_history(
+            db,
+            query=str(payload.get("query", "")),
+            result_count=int(payload.get("result_count", 0)),
+        )
+        return ok(saved)
+
+    if action == "delete_search_history_item":
+        history_id = payload.get("history_id")
+        if history_id is None:
+            return err("Parameter history_id wajib diisi.")
+        return ok(delete_search_history_item(db, int(history_id)))
+
+    if action == "clear_search_history":
+        return ok(clear_search_history(db))
+
+    if action == "relocate_document":
+        doc_id = payload.get("document_id")
+        new_file_path = payload.get("new_file_path")
+        if doc_id is None or not isinstance(new_file_path, str) or not new_file_path.strip():
+            return err("Parameter document_id dan new_file_path wajib diisi.")
+        relocated = manager.relocate_document_path(int(doc_id), new_file_path)
+        indexer.reindex_document(int(doc_id), run_ocr=bool(payload.get("run_ocr", True)))
+        return ok(relocated)
 
     if action == "export_library":
         src_root = payload.get("source_documents_root")

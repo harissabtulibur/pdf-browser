@@ -253,6 +253,25 @@ class LibraryManager:
                 "fts_in_sync": chunks_count == fts_count,
             }
 
+    def get_search_facets(self) -> dict[str, Any]:
+        """Return distinct authors and folders for combined search filter controls."""
+        with self.db.connect() as conn:
+            author_rows = conn.execute(
+                """
+                SELECT DISTINCT TRIM(COALESCE(author, '')) AS author
+                FROM documents
+                WHERE TRIM(COALESCE(author, '')) != '' AND TRIM(author) != 'Tidak Diketahui'
+                ORDER BY author COLLATE NOCASE ASC
+                """
+            ).fetchall()
+            folder_rows = conn.execute(
+                "SELECT id, parent_id, folder_name, relative_path FROM folders ORDER BY relative_path ASC"
+            ).fetchall()
+            return {
+                "authors": [str(r["author"]) for r in author_rows],
+                "folders": [dict(r) for r in folder_rows],
+            }
+
     def get_document_details(self, document_id: int) -> dict[str, Any] | None:
         with self.db.connect() as conn:
             doc = conn.execute(
@@ -270,6 +289,27 @@ class LibraryManager:
             doc_dict = dict(doc)
             doc_dict["file_name"] = Path(doc_dict["relative_path"]).name
             doc_dict["errors"] = self.get_document_errors(document_id)
+
+            root_str = self.db.get_setting("active_library_root", "")
+            file_exists_on_disk = not bool(doc_dict.get("is_missing"))
+            if root_str and Path(root_str).is_dir():
+                root = Path(root_str).resolve()
+                abs_path = (root / str(doc_dict["relative_path"])).resolve()
+                inside_root = str(abs_path) == str(root) or str(abs_path).startswith(
+                    str(root) + "\\"
+                ) or str(abs_path).startswith(str(root) + "/")
+                if inside_root and not abs_path.is_file():
+                    file_exists_on_disk = False
+                    conn.execute(
+                        "UPDATE documents SET is_missing = 1, indexing_status = 'MISSING' WHERE id = ?",
+                        (document_id,),
+                    )
+                    doc_dict["is_missing"] = 1
+                    doc_dict["indexing_status"] = "MISSING"
+                elif inside_root and abs_path.is_file():
+                    file_exists_on_disk = True
+
+            doc_dict["file_exists_on_disk"] = file_exists_on_disk
 
             if doc_dict["format"] == "PDF":
                 pages = conn.execute(
@@ -299,6 +339,71 @@ class LibraryManager:
                 ).fetchall()
                 doc_dict["chapters"] = [dict(c) for c in chapters]
             return doc_dict
+
+    def relocate_document_path(self, document_id: int, new_file_path: str) -> dict[str, Any]:
+        """Relink a MISSING document to its moved file path within the active library folder."""
+        root_str = self.db.get_setting("active_library_root", "")
+        if not root_str or not Path(root_str).is_dir():
+            raise ValueError("Folder perpustakaan aktif belum dipilih.")
+
+        root = Path(root_str).resolve()
+        candidate = Path(new_file_path).resolve()
+        if not candidate.is_file():
+            raise FileNotFoundError(f"Berkas pengganti tidak ditemukan: {new_file_path}")
+
+        try:
+            rel_posix = candidate.relative_to(root).as_posix()
+        except ValueError as exc:
+            raise ValueError(
+                "Berkas pengganti harus berada di dalam folder perpustakaan aktif. "
+                "Jika seluruh koleksi dipindah, pilih folder baru melalui Tambahkan Folder."
+            ) from exc
+
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT id, format FROM documents WHERE id = ?", (document_id,)
+            ).fetchone()
+            if not row:
+                raise ValueError(f"Dokumen ID {document_id} tidak ditemukan.")
+
+            expected_ext = f".{str(row['format']).lower()}"
+            if candidate.suffix.lower() != expected_ext:
+                raise ValueError(f"Format berkas harus sesuai ({expected_ext}).")
+
+            folder_rel = str(Path(rel_posix).parent).replace("\\", "/")
+            if folder_rel == ".":
+                folder_rel = ""
+            folder_id: int | None = None
+            if folder_rel:
+                parent_id: int | None = None
+                acc: list[str] = []
+                for part in [p for p in folder_rel.split("/") if p]:
+                    acc.append(part)
+                    cur_rel = "/".join(acc)
+                    existing = conn.execute(
+                        "SELECT id FROM folders WHERE relative_path = ?", (cur_rel,)
+                    ).fetchone()
+                    if existing:
+                        parent_id = int(existing["id"])
+                    else:
+                        cur = conn.execute(
+                            "INSERT INTO folders (parent_id, folder_name, relative_path) VALUES (?, ?, ?)",
+                            (parent_id, part, cur_rel),
+                        )
+                        parent_id = int(cur.lastrowid)
+                folder_id = parent_id
+
+            conn.execute(
+                """
+                UPDATE documents
+                SET folder_id = ?, relative_path = ?, is_missing = 0,
+                    indexing_status = 'QUEUED', indexing_message = 'Lokasi file diperbarui, menunggu verifikasi indeks.'
+                WHERE id = ?
+                """,
+                (folder_id, rel_posix, document_id),
+            )
+
+        return {"document_id": document_id, "relative_path": rel_posix}
 
     def remove_index_entry(self, document_id: int) -> None:
         """Delete document index rows from library.db without touching the original file on disk."""

@@ -180,39 +180,88 @@ export interface LibraryDocument {
   indexedAt: string | null;
   modifiedAt: string;
   isDemo: boolean;
+  fileExistsOnDisk?: boolean;
   pdfPages?: PdfPageContent[];
   epubChapters?: EpubChapterContent[];
   errorDetails?: DocumentErrorItem[];
 }
 
 export type SearchMatchType = 'CONTENT' | 'OCR' | 'TITLE' | 'METADATA';
+export type SearchIndexFilter = 'all' | 'indexed' | 'unindexed' | 'ocr' | 'failed';
+export type SearchSortBy = 'relevance' | 'title_asc' | 'title_desc' | 'recent' | 'format';
 
 export interface SearchFilters {
   query: string;
   format: 'ALL' | DocumentFormat;
   status: 'ALL' | IndexingStatus;
+  indexFilter: SearchIndexFilter;
   folderPath: string;
-  sortBy: 'relevance' | 'name' | 'date';
+  author: string;
+  includeMissing?: boolean;
+  sortBy: SearchSortBy;
 }
 
 export interface SearchResultItem {
   id: string;
   documentId: string;
   title: string;
+  fileName: string;
   author: string;
   format: DocumentFormat;
   folderPath: string;
   relativePath: string;
+  indexingStatus: IndexingStatus;
+  isMissing?: boolean;
   pageNumber?: number;
   chapterId?: string;
   chapterTitle?: string;
   subchapterTitle?: string;
   sectionIdentifier?: string;
+  startOffset?: number;
+  endOffset?: number;
   snippet: string;
   score: number;
   matchType: SearchMatchType;
   isFallbackMatch?: boolean;
   fallbackNotice?: string | null;
+  matchedFields?: string[];
+  matchedTerms?: string[];
+  totalDocMatches?: number;
+}
+
+export type SearchResponseStatus =
+  | 'ok'
+  | 'empty_library'
+  | 'empty_query'
+  | 'too_short'
+  | 'db_not_ready'
+  | 'no_results';
+
+export interface SearchResponsePayload {
+  status: SearchResponseStatus;
+  dbReady: boolean;
+  tooShort: boolean;
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  libraryTotalDocuments: number;
+  libraryIndexedDocuments: number;
+  contentMatchCount: number;
+  ocrMatchCount: number;
+  metadataMatchCount: number;
+  hasMetadataFallback: boolean;
+  queryNormalized: string;
+  terms: string[];
+  items: SearchResultItem[];
+}
+
+export interface SearchHistoryItem {
+  id: string;
+  queryText: string;
+  resultCount: number;
+  searchCount: number;
+  lastSearchedAt: string;
 }
 
 export interface BookmarkItem {

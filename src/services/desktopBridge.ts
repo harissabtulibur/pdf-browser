@@ -26,6 +26,13 @@ export interface UolDesktopBridge {
   getValidationReport?: () => Promise<unknown>;
   exportUnindexedCsv?: () => Promise<unknown>;
   search?: (queryPayload: Record<string, unknown>) => Promise<unknown>;
+  selectDocumentFile?: () => Promise<string | null>;
+  getSearchFacets?: () => Promise<unknown>;
+  getSearchHistory?: (limit?: number) => Promise<unknown>;
+  recordSearchHistory?: (query: string, resultCount: number) => Promise<unknown>;
+  deleteSearchHistoryItem?: (historyId: number) => Promise<unknown>;
+  clearSearchHistory?: () => Promise<unknown>;
+  relocateDocument?: (documentId: number, newFilePath: string) => Promise<unknown>;
 }
 
 declare global {
@@ -41,6 +48,13 @@ export function isElectronDesktop(): boolean {
 export async function selectDesktopFolder(): Promise<string | null> {
   if (window.uolDesktop?.selectFolder) {
     return window.uolDesktop.selectFolder();
+  }
+  return null;
+}
+
+export async function selectDesktopDocumentFile(): Promise<string | null> {
+  if (window.uolDesktop?.selectDocumentFile) {
+    return window.uolDesktop.selectDocumentFile();
   }
   return null;
 }

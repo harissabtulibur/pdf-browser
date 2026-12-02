@@ -1,8 +1,10 @@
 import {
+  AlertTriangle,
   BookMarked,
   ChevronLeft,
   ChevronRight,
   FileText,
+  FolderSearch,
   Maximize2,
   Minimize2,
   PanelRight,
@@ -12,9 +14,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { HighlightText } from '../components/HighlightText';
 import { StatusText } from '../components/StatusText';
+import { parseSearchTerms } from '../services/searchService';
 import {
   AppSettings,
   BookmarkItem,
@@ -37,6 +40,7 @@ interface DocumentReaderModalProps {
     doc: LibraryDocument,
     details: { pageNumber?: number; chapterId?: string; chapterTitle?: string },
   ) => void;
+  onRelocateDocument?: (documentId: string) => Promise<{ ok: boolean; message: string }>;
 }
 
 export function DocumentReaderModal({
@@ -48,6 +52,7 @@ export function DocumentReaderModal({
   onAddBookmark,
   onAddNote,
   onRecordHistory,
+  onRelocateDocument,
 }: DocumentReaderModalProps) {
   const [pdfPage, setPdfPage] = useState(1);
   const [zoomPct, setZoomPct] = useState(100);
@@ -60,6 +65,7 @@ export function DocumentReaderModal({
   const [noteBody, setNoteBody] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [chapterId, setChapterId] = useState<string>('');
+  const readerBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!doc || !target) return;
@@ -101,6 +107,17 @@ export function DocumentReaderModal({
     epubChapters.findIndex((c) => c.id === chapterId),
   );
   const activeChapter = epubChapters[activeChapterIdx];
+
+  useEffect(() => {
+    if (!inDocQuery.trim() || !readerBodyRef.current) return;
+    const timer = window.setTimeout(() => {
+      const mark = readerBodyRef.current?.querySelector('mark');
+      if (mark && typeof mark.scrollIntoView === 'function') {
+        mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [pdfPage, chapterId, inDocQuery, doc?.id]);
 
   if (!target || !doc) return null;
 
@@ -169,14 +186,42 @@ export function DocumentReaderModal({
     dark: 'bg-slate-900 text-slate-100 border-slate-800',
   };
 
+  const parsedInDoc = parseSearchTerms(inDocQuery);
+
+  const matchesText = (haystack: string): boolean => {
+    if (parsedInDoc.allTerms.length === 0) return false;
+    const low = haystack.toLowerCase();
+    return (
+      parsedInDoc.phrases.every((p) => low.includes(p.toLowerCase())) &&
+      parsedInDoc.words.every((w) => low.includes(w.toLowerCase()))
+    );
+  };
+
   const pdfInDocMatches =
-    doc.format === 'PDF' && inDocQuery.trim() && doc.pdfPages
-      ? doc.pdfPages.filter((p) =>
-          `${p.extractedText}\n${p.ocrText ?? ''}`
-            .toLowerCase()
-            .includes(inDocQuery.trim().toLowerCase()),
+    doc.format === 'PDF' && parsedInDoc.allTerms.length > 0 && doc.pdfPages
+      ? doc.pdfPages.filter((p) => matchesText(`${p.extractedText}\n${p.ocrText ?? ''}`))
+      : [];
+
+  const epubInDocMatches =
+    doc.format === 'EPUB' && parsedInDoc.allTerms.length > 0
+      ? epubChapters.filter((ch) =>
+          matchesText(`${ch.title} ${ch.subchapterTitle ?? ''} ${ch.plainText}`),
         )
       : [];
+
+  const activePageTextCombined = [activePdfPageObj?.extractedText, activePdfPageObj?.ocrText]
+    .filter(Boolean)
+    .join('\n\n');
+  const activePageMatchCount = useMemo(() => {
+    if (!activePageTextCombined || parsedInDoc.allTerms.length === 0) return 0;
+    const low = activePageTextCombined.toLowerCase();
+    return parsedInDoc.allTerms.reduce(
+      (sum, t) => sum + Math.max(0, low.split(t.toLowerCase()).length - 1),
+      0,
+    );
+  }, [activePageTextCombined, parsedInDoc.allTerms]);
+
+  const isMissingFile = doc.indexingStatus === 'MISSING' || doc.fileExistsOnDisk === false;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-0 sm:p-4">
@@ -333,8 +378,33 @@ export function DocumentReaderModal({
           </div>
         )}
 
+        {isMissingFile && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-900 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <span>
+                <strong>Status MISSING:</strong> Berkas sumber tidak ditemukan di lokasi{' '}
+                <span className="font-mono-data">{doc.relativePath}</span>.
+              </span>
+            </div>
+            {onRelocateDocument && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await onRelocateDocument(doc.id);
+                  showFeedback(res.message);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-200 dark:hover:bg-rose-950"
+              >
+                <FolderSearch className="h-3.5 w-3.5" />
+                <span>Perbaiki Lokasi File</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Reader Main Body */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div ref={readerBodyRef} className="flex min-h-0 flex-1 overflow-hidden">
           {doc.format === 'PDF' ? (
             <>
               {/* PDF Page Canvas Area */}
@@ -404,7 +474,12 @@ export function DocumentReaderModal({
                   >
                     <div className="flex items-center justify-between border-b border-slate-100 pb-3 text-xs text-slate-400 dark:border-slate-800">
                       <span>{doc.fileName}</span>
-                      <span className="font-mono-data">Halaman {pdfPage}</span>
+                      <span className="font-mono-data tabular-nums">
+                        Halaman {pdfPage}
+                        {activePageMatchCount > 0
+                          ? ` · ${activePageMatchCount} posisi kecocokan`
+                          : ''}
+                      </span>
                     </div>
 
                     <div className="mt-6 space-y-4 font-serif-reader text-base leading-relaxed text-slate-800 dark:text-slate-200">
@@ -522,6 +597,25 @@ export function DocumentReaderModal({
                       <span>Next Chapter</span>
                       <ChevronRight className="h-3.5 w-3.5" />
                     </button>
+                    {epubInDocMatches.length > 0 && (
+                      <div className="ml-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                        <span>Bab cocok:</span>
+                        {epubInDocMatches.slice(0, 5).map((ch) => (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => selectChapter(ch.id)}
+                            className={`rounded-sm px-1.5 py-0.5 font-medium ${
+                              ch.id === activeChapter?.id
+                                ? 'bg-amber-300 text-slate-950'
+                                : 'bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-200'
+                            }`}
+                          >
+                            {ch.title.slice(0, 24)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">

@@ -33,6 +33,8 @@ export default function App() {
     bookmarks,
     notes,
     history,
+    searchHistory,
+    searchAuthors,
     activities,
     settings,
     setSettings,
@@ -48,6 +50,10 @@ export default function App() {
     getDocumentErrors,
     exportUnindexedCsv,
     loadDocumentDetailsForReader,
+    recordSearchHistory,
+    deleteSearchHistoryItem,
+    clearSearchHistory,
+    relocateMissingDocument,
     addBookmark,
     removeBookmark,
     addNote,
@@ -184,9 +190,23 @@ export default function App() {
               isDesktopMode={isDesktopMode}
               documents={documents}
               folders={folders}
+              authors={searchAuthors}
+              indexingProgress={indexingProgress}
               initialQuery={searchQuery}
+              searchHistory={searchHistory}
               onQueryChange={setSearchQuery}
+              onRecordSearchHistory={(q, count) => {
+                void recordSearchHistory(q, count);
+              }}
+              onDeleteSearchHistory={(id) => {
+                void deleteSearchHistoryItem(id);
+              }}
+              onClearSearchHistory={() => {
+                void clearSearchHistory();
+              }}
               onOpenReader={handleOpenReader}
+              onRelocateDocument={relocateMissingDocument}
+              onNavigate={setActiveNav}
             />
           )}
 
@@ -320,6 +340,7 @@ export default function App() {
         onAddBookmark={addBookmark}
         onAddNote={addNote}
         onRecordHistory={recordReadingHistory}
+        onRelocateDocument={relocateMissingDocument}
       />
     </div>
   );

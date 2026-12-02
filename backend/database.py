@@ -10,7 +10,7 @@ from typing import Iterator
 
 logger = logging.getLogger("uol.database")
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 
 def _resolve_default_schema_dir() -> Path:
@@ -278,6 +278,23 @@ class LibraryDatabase:
         if not meta_fts_existed:
             conn.execute("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES('rebuild');")
 
+    def _upgrade_to_v4(self, conn: sqlite3.Connection) -> None:
+        """Idempotently add Phase 3 search_history table without altering existing library data."""
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS search_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                query_text TEXT NOT NULL,
+                normalized_query TEXT NOT NULL UNIQUE,
+                result_count INTEGER NOT NULL DEFAULT 0,
+                search_count INTEGER NOT NULL DEFAULT 1,
+                last_searched_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_search_history_last_searched
+                ON search_history(last_searched_at DESC);
+            """
+        )
+
     def initialize(self) -> int:
         """Open existing library.db (or create if absent) and apply pending migrations."""
         schema_file = self.schema_dir / "schema.sql"
@@ -293,6 +310,7 @@ class LibraryDatabase:
                 conn.executescript(schema_file.read_text(encoding="utf-8"))
             else:
                 self._upgrade_to_v3(conn)
+                self._upgrade_to_v4(conn)
 
             applied_versions = {
                 row["version"]
@@ -311,6 +329,8 @@ class LibraryDatabase:
                                 self._upgrade_v1_to_v2_columns(conn)
                             elif ver_num == 3:
                                 self._upgrade_to_v3(conn)
+                            elif ver_num == 4:
+                                self._upgrade_to_v4(conn)
                             conn.executescript(migration_file.read_text(encoding="utf-8"))
 
             row = conn.execute("SELECT COALESCE(MAX(version), 0) AS ver FROM schema_version").fetchone()

@@ -11,8 +11,9 @@ const pendingRequests = new Map<
   { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }
 >();
 
-// Strict allowlist of user-selected folder roots to prevent arbitrary filesystem reads
+// Strict allowlist of user-selected folder roots & files to prevent arbitrary filesystem reads
 const authorizedRoots = new Set<string>();
+const authorizedFiles = new Set<string>();
 
 const ALLOWED_ACTIONS = new Set([
   'ping',
@@ -40,6 +41,12 @@ const ALLOWED_ACTIONS = new Set([
   'get_validation_report',
   'export_unindexed_csv',
   'search',
+  'get_search_facets',
+  'get_search_history',
+  'record_search_history',
+  'delete_search_history_item',
+  'clear_search_history',
+  'relocate_document',
   'export_library',
   'validate_import',
 ]);
@@ -47,6 +54,9 @@ const ALLOWED_ACTIONS = new Set([
 function isWithinAuthorizedRoot(candidatePath: string): boolean {
   try {
     const resolved = fs.realpathSync(path.resolve(candidatePath));
+    if (authorizedFiles.has(resolved)) {
+      return true;
+    }
     for (const root of authorizedRoots) {
       if (resolved === root || resolved.startsWith(root + path.sep)) {
         return true;
@@ -127,12 +137,18 @@ function invokePython(payload: Record<string, unknown>): Promise<unknown> {
   }
 
   // Enforce authorized directory restriction for filesystem paths
-  for (const pathKey of ['folder_path', 'source_documents_root', 'export_target_dir', 'package_dir']) {
+  for (const pathKey of [
+    'folder_path',
+    'source_documents_root',
+    'export_target_dir',
+    'package_dir',
+    'new_file_path',
+  ]) {
     const val = payload[pathKey];
     if (val !== undefined && val !== null && val !== '') {
       if (typeof val !== 'string' || !isWithinAuthorizedRoot(val)) {
         return Promise.reject(
-          new Error('Akses folder ditolak: pilih folder terlebih dahulu melalui dialog sistem.'),
+          new Error('Akses folder atau berkas ditolak: pilih terlebih dahulu melalui dialog sistem.'),
         );
       }
     }
@@ -156,6 +172,20 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
     }
     const chosen = fs.realpathSync(path.resolve(result.filePaths[0]));
     authorizedRoots.add(chosen);
+    return chosen;
+  });
+
+  ipcMain.handle('dialog:selectDocumentFile', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      title: 'Pilih Lokasi Berkas Pengganti',
+      filters: [{ name: 'Dokumen PDF & EPUB', extensions: ['pdf', 'epub'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    const chosen = fs.realpathSync(path.resolve(result.filePaths[0]));
+    authorizedFiles.add(chosen);
     return chosen;
   });
 

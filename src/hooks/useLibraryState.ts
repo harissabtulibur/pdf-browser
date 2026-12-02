@@ -24,6 +24,7 @@ import {
   NoteItem,
   OcrCapabilities,
   ReadingHistoryItem,
+  SearchHistoryItem,
   ValidationReport,
 } from '../types/library';
 
@@ -32,6 +33,7 @@ const STORAGE_KEYS = {
   bookmarks: 'uol_bookmarks_v1',
   notes: 'uol_notes_v1',
   history: 'uol_history_v1',
+  searchHistory: 'uol_search_history_v1',
 };
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -212,6 +214,10 @@ export function useLibraryState() {
   const [history, setHistory] = useState<ReadingHistoryItem[]>(() =>
     loadArrayJson(STORAGE_KEYS.history, isDesktopMode ? [] : DEMO_HISTORY),
   );
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>(() =>
+    isDesktopMode ? [] : loadArrayJson<SearchHistoryItem>(STORAGE_KEYS.searchHistory, []),
+  );
+  const [desktopAuthors, setDesktopAuthors] = useState<string[]>([]);
   const [activities, setActivities] = useState<ActivityEvent[]>(
     isDesktopMode ? [] : DEMO_ACTIVITIES,
   );
@@ -262,21 +268,33 @@ export function useLibraryState() {
   const refreshDesktopLibrary = useCallback(async () => {
     if (!isDesktopMode) return;
     try {
-      const [{ stats, folders: loadedFolders }, loadedDocs, progress, cap, report, ocrCfg] =
-        await Promise.all([
-          libraryBackendService.getLibraryStatistics(),
-          libraryBackendService.getDocuments(),
-          libraryBackendService.getIndexingProgress(),
-          libraryBackendService.getOcrCapabilities(),
-          libraryBackendService.getValidationReport(),
-          libraryBackendService.getOcrSettings(),
-        ]);
+      const [
+        { stats, folders: loadedFolders },
+        loadedDocs,
+        progress,
+        cap,
+        report,
+        ocrCfg,
+        facets,
+        recentSearches,
+      ] = await Promise.all([
+        libraryBackendService.getLibraryStatistics(),
+        libraryBackendService.getDocuments(),
+        libraryBackendService.getIndexingProgress(),
+        libraryBackendService.getOcrCapabilities(),
+        libraryBackendService.getValidationReport(),
+        libraryBackendService.getOcrSettings(),
+        libraryBackendService.getSearchFacets(),
+        libraryBackendService.getSearchHistory(15),
+      ]);
       setDesktopStats(stats);
       setFolders(loadedFolders);
       setDocuments(loadedDocs);
       setIndexingProgress(progress);
       setOcrCapabilities(cap);
       setDesktopValidationReport(report);
+      setDesktopAuthors(facets.authors);
+      setSearchHistory(recentSearches);
       setSettingsState((prev) => ({
         ...prev,
         libraryRootPath: stats.active_library_root || prev.libraryRootPath,
@@ -378,6 +396,29 @@ export function useLibraryState() {
       // Ignore
     }
   }, [history]);
+
+  useEffect(() => {
+    if (isDesktopMode) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.searchHistory, JSON.stringify(searchHistory));
+    } catch {
+      // Ignore
+    }
+  }, [isDesktopMode, searchHistory]);
+
+  const searchAuthors = useMemo(() => {
+    if (isDesktopMode && desktopAuthors.length > 0) {
+      return desktopAuthors;
+    }
+    const set = new Set<string>();
+    for (const d of documents) {
+      const author = d.author?.trim();
+      if (author && author !== 'Tidak Diketahui') {
+        set.add(author);
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
+  }, [isDesktopMode, desktopAuthors, documents]);
 
   // Step-by-step DEMO indexing loop (only used when running in browser preview without Electron)
   useEffect(() => {
@@ -795,6 +836,92 @@ export function useLibraryState() {
     setHistory((prev) => [entry, ...prev.filter((h) => h.documentId !== doc.id)]);
   };
 
+  const recordSearchHistory = useCallback(
+    async (query: string, resultCount: number) => {
+      const cleaned = query.trim().replace(/\s+/g, ' ');
+      if (cleaned.replace(/[^\p{L}\p{N}]/gu, '').length < 2) return;
+      if (isDesktopMode) {
+        try {
+          await libraryBackendService.recordSearchHistory(cleaned, resultCount);
+          const updated = await libraryBackendService.getSearchHistory(15);
+          setSearchHistory(updated);
+        } catch {
+          // Non-fatal
+        }
+        return;
+      }
+      setSearchHistory((prev) => {
+        const key = cleaned.toLowerCase();
+        const existing = prev.find((h) => h.queryText.toLowerCase() === key);
+        const nextItem: SearchHistoryItem = {
+          id: existing?.id ?? `sh-${Date.now()}`,
+          queryText: cleaned,
+          resultCount,
+          searchCount: (existing?.searchCount ?? 0) + 1,
+          lastSearchedAt: new Date().toISOString(),
+        };
+        return [nextItem, ...prev.filter((h) => h.queryText.toLowerCase() !== key)].slice(0, 15);
+      });
+    },
+    [isDesktopMode],
+  );
+
+  const deleteSearchHistoryItem = useCallback(
+    async (historyId: string) => {
+      setSearchHistory((prev) => prev.filter((item) => item.id !== historyId));
+      if (isDesktopMode) {
+        try {
+          await libraryBackendService.deleteSearchHistoryItem(historyId);
+        } catch {
+          // Non-fatal
+        }
+      }
+    },
+    [isDesktopMode],
+  );
+
+  const clearSearchHistory = useCallback(async () => {
+    setSearchHistory([]);
+    if (isDesktopMode) {
+      try {
+        await libraryBackendService.clearSearchHistory();
+      } catch {
+        // Non-fatal
+      }
+    }
+  }, [isDesktopMode]);
+
+  const relocateMissingDocument = useCallback(
+    async (docId: string): Promise<{ ok: boolean; message: string }> => {
+      if (!isDesktopMode) {
+        return {
+          ok: false,
+          message:
+            'Pemilihan ulang berkas fisik di disk tersedia pada aplikasi desktop Windows Electron.',
+        };
+      }
+      try {
+        setBackendError(null);
+        const chosenFile = await libraryBackendService.selectDocumentFile();
+        if (!chosenFile) {
+          return { ok: false, message: 'Pemilihan lokasi berkas dibatalkan.' };
+        }
+        const relocated = await libraryBackendService.relocateDocument(docId, chosenFile);
+        await refreshDesktopLibrary();
+        logActivity('index', `Memperbarui lokasi berkas: ${relocated.relative_path}`);
+        return {
+          ok: true,
+          message: `Lokasi berkas diperbarui ke ${relocated.relative_path}.`,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setBackendError(msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [isDesktopMode, refreshDesktopLibrary],
+  );
+
   const registerLocalPreviewFiles = (files: FileList) => {
     const newDocs: LibraryDocument[] = [];
     const newFolders = [...folders];
@@ -866,6 +993,8 @@ export function useLibraryState() {
     bookmarks,
     notes,
     history,
+    searchHistory,
+    searchAuthors,
     activities,
     settings,
     setSettings,
@@ -881,6 +1010,10 @@ export function useLibraryState() {
     getDocumentErrors,
     exportUnindexedCsv,
     loadDocumentDetailsForReader,
+    recordSearchHistory,
+    deleteSearchHistoryItem,
+    clearSearchHistory,
+    relocateMissingDocument,
     addBookmark,
     removeBookmark,
     addNote,

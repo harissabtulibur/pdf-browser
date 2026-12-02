@@ -6,6 +6,8 @@ const invoke = (action: string, params: Record<string, unknown> = {}) =>
 contextBridge.exposeInMainWorld('uolDesktop', {
   isDesktop: true,
   selectFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:selectFolder'),
+  selectDocumentFile: (): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:selectDocumentFile'),
   invokeBackend: (payload: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke('backend:invoke', payload),
   scanFolder: (folderPath: string) => invoke('scan_folder', { folder_path: folderPath }),
@@ -40,4 +42,13 @@ contextBridge.exposeInMainWorld('uolDesktop', {
   getValidationReport: () => invoke('get_validation_report'),
   exportUnindexedCsv: () => invoke('export_unindexed_csv'),
   search: (queryPayload: Record<string, unknown>) => invoke('search', queryPayload),
+  getSearchFacets: () => invoke('get_search_facets'),
+  getSearchHistory: (limit = 15) => invoke('get_search_history', { limit }),
+  recordSearchHistory: (query: string, resultCount: number) =>
+    invoke('record_search_history', { query, result_count: resultCount }),
+  deleteSearchHistoryItem: (historyId: number) =>
+    invoke('delete_search_history_item', { history_id: historyId }),
+  clearSearchHistory: () => invoke('clear_search_history'),
+  relocateDocument: (documentId: number, newFilePath: string) =>
+    invoke('relocate_document', { document_id: documentId, new_file_path: newFilePath }),
 });

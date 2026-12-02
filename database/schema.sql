@@ -285,3 +285,16 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- 13. search_history (local search queries only; never stores document content)
+CREATE TABLE IF NOT EXISTS search_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    query_text TEXT NOT NULL,
+    normalized_query TEXT NOT NULL UNIQUE,
+    result_count INTEGER NOT NULL DEFAULT 0,
+    search_count INTEGER NOT NULL DEFAULT 1,
+    last_searched_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_search_history_last_searched
+    ON search_history(last_searched_at DESC);

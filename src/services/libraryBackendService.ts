@@ -9,11 +9,18 @@ import {
   OcrLanguage,
   OcrStatus,
   SearchFilters,
+  SearchHistoryItem,
   SearchMatchType,
-  SearchResultItem,
+  SearchResponsePayload,
+  SearchResponseStatus,
   ValidationReport,
 } from '../types/library';
-import { invokeDesktopBackend, isElectronDesktop, selectDesktopFolder } from './desktopBridge';
+import {
+  invokeDesktopBackend,
+  isElectronDesktop,
+  selectDesktopDocumentFile,
+  selectDesktopFolder,
+} from './desktopBridge';
 
 interface RawRpcEnvelope<T> {
   ok: boolean;
@@ -74,6 +81,8 @@ interface RawBackendDocument {
   last_attempt_at?: string | null;
   is_duplicate?: number;
   duplicate_of_path?: string | null;
+  is_missing?: number;
+  file_exists_on_disk?: boolean;
   indexing_message: string;
   indexed_at: string | null;
   modified_at: string;
@@ -98,25 +107,55 @@ interface RawBackendDocument {
 }
 
 interface RawBackendSearchResponse {
+  status?: SearchResponseStatus;
+  db_ready?: boolean;
+  too_short?: boolean;
   total: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
+  library_total_documents?: number;
+  library_indexed_documents?: number;
+  content_match_count?: number;
+  ocr_match_count?: number;
+  metadata_match_count?: number;
+  has_metadata_fallback?: boolean;
+  query_normalized?: string;
+  terms?: string[];
   items: Array<{
     document_id: number;
     title: string;
+    file_name?: string;
     author: string;
     format: 'PDF' | 'EPUB';
     folder_path: string;
     relative_path: string;
+    indexing_status?: IndexingStatus;
+    is_missing?: boolean;
     page_number?: number | null;
     chapter_id?: number | null;
     chapter_title?: string | null;
     subchapter_title?: string | null;
     section_identifier?: string | null;
+    start_offset?: number;
+    end_offset?: number;
     snippet_text: string;
     rank_score: number;
     match_type?: SearchMatchType;
     is_fallback_match?: boolean;
     fallback_notice?: string | null;
+    matched_fields?: string[];
+    matched_terms?: string[];
+    total_doc_matches?: number;
   }>;
+}
+
+interface RawSearchHistoryRow {
+  id: number;
+  query_text: string;
+  result_count: number;
+  search_count: number;
+  last_searched_at: string;
 }
 
 export interface BackendOcrSettingsPayload {
@@ -230,6 +269,8 @@ function mapDocument(raw: RawBackendDocument): LibraryDocument {
     indexedAt: raw.indexed_at,
     modifiedAt: raw.modified_at,
     isDemo: false,
+    fileExistsOnDisk:
+      raw.file_exists_on_disk !== undefined ? raw.file_exists_on_disk : !raw.is_missing,
     errorDetails: raw.errors,
     pdfPages: raw.pages?.map((p) => ({
       pageNumber: p.page_number,
@@ -390,40 +431,136 @@ export const libraryBackendService = {
     return res.csv;
   },
 
+  selectDocumentFile: async (): Promise<string | null> => {
+    if (!isElectronDesktop()) {
+      throw new Error('Dialog pemilih berkas native hanya tersedia pada aplikasi desktop Electron.');
+    }
+    return selectDesktopDocumentFile();
+  },
+
+  relocateDocument: (
+    documentId: string,
+    newFilePath: string,
+  ): Promise<{ document_id: number; relative_path: string }> =>
+    callBackend('relocate_document', {
+      document_id: Number(documentId),
+      new_file_path: newFilePath,
+    }),
+
+  getSearchFacets: async (): Promise<{ authors: string[]; folders: FolderNode[] }> => {
+    const raw = await callBackend<{
+      authors: string[];
+      folders: Array<{
+        id: number;
+        parent_id: number | null;
+        folder_name: string;
+        relative_path: string;
+      }>;
+    }>('get_search_facets');
+    return {
+      authors: raw.authors ?? [],
+      folders: (raw.folders ?? []).map((f) => ({
+        id: String(f.id),
+        parentId: f.parent_id ? String(f.parent_id) : null,
+        name: f.folder_name,
+        relativePath: f.relative_path,
+      })),
+    };
+  },
+
+  getSearchHistory: async (limit = 15): Promise<SearchHistoryItem[]> => {
+    const rows = await callBackend<RawSearchHistoryRow[]>('get_search_history', { limit });
+    return (rows ?? []).map((r) => ({
+      id: String(r.id),
+      queryText: r.query_text,
+      resultCount: r.result_count,
+      searchCount: r.search_count,
+      lastSearchedAt: r.last_searched_at,
+    }));
+  },
+
+  recordSearchHistory: async (
+    query: string,
+    resultCount: number,
+  ): Promise<SearchHistoryItem | null> => {
+    const row = await callBackend<RawSearchHistoryRow | null>('record_search_history', {
+      query,
+      result_count: resultCount,
+    });
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      queryText: row.query_text,
+      resultCount: row.result_count,
+      searchCount: row.search_count,
+      lastSearchedAt: row.last_searched_at,
+    };
+  },
+
+  deleteSearchHistoryItem: (historyId: string): Promise<{ deleted_id: number }> =>
+    callBackend('delete_search_history_item', { history_id: Number(historyId) }),
+
+  clearSearchHistory: (): Promise<{ cleared: boolean }> => callBackend('clear_search_history'),
+
   search: async (
     filters: SearchFilters,
-    limit = 100,
+    limit = 20,
     offset = 0,
-  ): Promise<{ total: number; items: SearchResultItem[] }> => {
+  ): Promise<SearchResponsePayload> => {
     const raw = await callBackend<RawBackendSearchResponse>('search', {
       query: filters.query,
       format: filters.format === 'ALL' ? null : filters.format,
       status: filters.status === 'ALL' ? null : filters.status,
+      index_filter: filters.indexFilter === 'all' ? null : filters.indexFilter,
       folder: filters.folderPath || null,
+      author: filters.author || null,
+      include_missing: Boolean(filters.includeMissing),
       sort_by: filters.sortBy,
       limit,
       offset,
     });
     return {
+      status: raw.status ?? (raw.total > 0 ? 'ok' : 'no_results'),
+      dbReady: raw.db_ready ?? true,
+      tooShort: Boolean(raw.too_short),
       total: raw.total,
+      limit: raw.limit ?? limit,
+      offset: raw.offset ?? offset,
+      hasMore: Boolean(raw.has_more),
+      libraryTotalDocuments: raw.library_total_documents ?? 0,
+      libraryIndexedDocuments: raw.library_indexed_documents ?? 0,
+      contentMatchCount: raw.content_match_count ?? 0,
+      ocrMatchCount: raw.ocr_match_count ?? 0,
+      metadataMatchCount: raw.metadata_match_count ?? 0,
+      hasMetadataFallback: Boolean(raw.has_metadata_fallback),
+      queryNormalized: raw.query_normalized ?? filters.query.trim(),
+      terms: raw.terms ?? [],
       items: raw.items.map((item, idx) => ({
-        id: `${item.document_id}-${item.page_number ?? item.chapter_id ?? 'meta'}-${idx}`,
+        id: `${item.document_id}-${item.page_number ?? item.chapter_id ?? 'meta'}-${offset + idx}`,
         documentId: String(item.document_id),
         title: item.title,
+        fileName: item.file_name ?? (item.relative_path.split('/').pop() || item.relative_path),
         author: item.author || 'Tidak Diketahui',
         format: item.format,
         folderPath: item.folder_path,
         relativePath: item.relative_path,
+        indexingStatus: item.indexing_status ?? 'COMPLETED',
+        isMissing: Boolean(item.is_missing),
         pageNumber: item.page_number ?? undefined,
         chapterId: item.chapter_id ? String(item.chapter_id) : undefined,
         chapterTitle: item.chapter_title ?? undefined,
         subchapterTitle: item.subchapter_title ?? undefined,
         sectionIdentifier: item.section_identifier ?? undefined,
+        startOffset: item.start_offset,
+        endOffset: item.end_offset,
         snippet: item.snippet_text,
         score: item.rank_score,
         matchType: item.match_type ?? 'CONTENT',
         isFallbackMatch: Boolean(item.is_fallback_match),
         fallbackNotice: item.fallback_notice ?? null,
+        matchedFields: item.matched_fields,
+        matchedTerms: item.matched_terms,
+        totalDocMatches: item.total_doc_matches,
       })),
     };
   },
