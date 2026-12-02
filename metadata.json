@@ -1,0 +1,6 @@
+{
+  "name": "UNIVERSAL OFFLINE LIBRARY",
+  "description": "Aplikasi perpustakaan digital pribadi offline untuk menyimpan, mengelola, membaca, mengindeks, dan mencari isi ribuan dokumen PDF dan EPUB menggunakan SQLite FTS5.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

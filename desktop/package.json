@@ -1,0 +1,17 @@
+{
+  "name": "universal-offline-library-desktop",
+  "version": "0.1.0",
+  "description": "Electron shell for Universal Offline Library (Windows Desktop)",
+  "author": "Universal Offline Library Contributors",
+  "license": "MIT",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "compile:electron": "tsc -p tsconfig.electron.json",
+    "package:win": "electron-builder --config electron-builder.yml --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.8.2"
+  }
+}

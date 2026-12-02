@@ -1,0 +1,156 @@
+import { ipcMain, dialog, BrowserWindow } from 'electron';
+import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+
+let pythonProc: ChildProcessWithoutNullStreams | null = null;
+let stdoutBuffer = '';
+let requestCounter = 0;
+const pendingRequests = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }
+>();
+
+// Strict allowlist of user-selected folder roots to prevent arbitrary filesystem reads
+const authorizedRoots = new Set<string>();
+
+const ALLOWED_ACTIONS = new Set([
+  'ping',
+  'scan_folder',
+  'get_documents',
+  'get_document_details',
+  'start_indexing',
+  'pause_indexing',
+  'resume_indexing',
+  'cancel_indexing',
+  'retry_failed',
+  'get_indexing_progress',
+  'get_unindexed_documents',
+  'get_library_statistics',
+  'search',
+  'export_library',
+  'validate_import',
+]);
+
+function isWithinAuthorizedRoot(candidatePath: string): boolean {
+  try {
+    const resolved = fs.realpathSync(path.resolve(candidatePath));
+    for (const root of authorizedRoots) {
+      if (resolved === root || resolved.startsWith(root + path.sep)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function getBackendCommand(): { command: string; args: string[] } {
+  if (process.env.NODE_ENV === 'development') {
+    return {
+      command: 'python',
+      args: [path.resolve(__dirname, '../../../backend/main.py')],
+    };
+  }
+  const resourcesDir =
+    (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? '';
+  return {
+    command: path.join(resourcesDir, 'backend', 'uol-backend.exe'),
+    args: [],
+  };
+}
+
+export function startPythonBackend(dbPath: string): void {
+  if (pythonProc) return;
+  const { command, args } = getBackendCommand();
+  pythonProc = spawn(command, [...args, '--db', dbPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    shell: false,
+  });
+
+  pythonProc.stdout.on('data', (chunk: Buffer) => {
+    stdoutBuffer += chunk.toString('utf-8');
+    const lines = stdoutBuffer.split('\n');
+    stdoutBuffer = lines.pop() ?? '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed) as { requestId?: number };
+        if (typeof parsed.requestId === 'number' && pendingRequests.has(parsed.requestId)) {
+          const entry = pendingRequests.get(parsed.requestId)!;
+          pendingRequests.delete(parsed.requestId);
+          entry.resolve(parsed);
+        }
+      } catch {
+        // Ignore non-JSON diagnostic lines
+      }
+    }
+  });
+
+  pythonProc.on('exit', () => {
+    for (const [, pending] of pendingRequests) {
+      pending.reject(new Error('Proses backend Python berhenti secara tidak terduga.'));
+    }
+    pendingRequests.clear();
+    pythonProc = null;
+  });
+}
+
+export function stopPythonBackend(): void {
+  if (pythonProc) {
+    pythonProc.kill();
+    pythonProc = null;
+  }
+}
+
+function invokePython(payload: Record<string, unknown>): Promise<unknown> {
+  if (!pythonProc || !pythonProc.stdin.writable) {
+    return Promise.reject(new Error('Backend Python lokal tidak aktif.'));
+  }
+  const action = payload.action;
+  if (typeof action !== 'string' || !ALLOWED_ACTIONS.has(action)) {
+    return Promise.reject(new Error(`Aksi IPC ditolak: ${String(action)}`));
+  }
+
+  // Enforce authorized directory restriction for filesystem paths
+  for (const pathKey of ['folder_path', 'source_documents_root', 'export_target_dir', 'package_dir']) {
+    const val = payload[pathKey];
+    if (val !== undefined && val !== null && val !== '') {
+      if (typeof val !== 'string' || !isWithinAuthorizedRoot(val)) {
+        return Promise.reject(
+          new Error('Akses folder ditolak: pilih folder terlebih dahulu melalui dialog sistem.'),
+        );
+      }
+    }
+  }
+
+  const requestId = ++requestCounter;
+  return new Promise((resolve, reject) => {
+    pendingRequests.set(requestId, { resolve, reject });
+    pythonProc!.stdin.write(JSON.stringify({ ...payload, requestId }) + '\n');
+  });
+}
+
+export function registerIpcHandlers(mainWindow: BrowserWindow): void {
+  ipcMain.handle('dialog:selectFolder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory'],
+      title: 'Pilih Folder Koleksi Dokumen',
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    const chosen = fs.realpathSync(path.resolve(result.filePaths[0]));
+    authorizedRoots.add(chosen);
+    return chosen;
+  });
+
+  ipcMain.handle('backend:invoke', async (_event: unknown, payload: unknown) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('Argumen IPC harus berupa objek.');
+    }
+    return invokePython(payload as Record<string, unknown>);
+  });
+}

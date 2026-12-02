@@ -1,0 +1,58 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install frontend dependencies and build React renderer
+        run: |
+          npm install
+          npm run lint
+          npx vite build --base=./
+          node -e "const fs = require('fs'); fs.mkdirSync('desktop/renderer/dist', { recursive: true }); fs.cpSync('dist', 'desktop/renderer/dist', { recursive: true, force: true });"
+
+      - name: Install Python backend dependencies and run unit tests
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pytest ../tests
+
+      - name: Bundle Python backend with PyInstaller
+        working-directory: backend
+        run: |
+          pyinstaller --onefile --noconsole --paths . --add-data "../database;database" --name uol-backend main.py
+
+      - name: Compile Electron and build Windows NSIS installer
+        working-directory: desktop
+        run: |
+          npm install
+          npm run compile:electron
+          npm run package:win
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniversalOfflineLibrary-Windows-Setup
+          path: installer/dist/UniversalOfflineLibrary-Setup.exe

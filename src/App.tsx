@@ -1,0 +1,298 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { useState } from 'react';
+import { ExportModal } from './components/ExportModal';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { useLibraryState } from './hooks/useLibraryState';
+import { AboutPage } from './pages/AboutPage';
+import { BookmarksView, HistoryView, NotesView } from './pages/CollectionsPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { DocumentsPage } from './pages/DocumentsPage';
+import { FoldersPage } from './pages/FoldersPage';
+import { ImportLibraryPage } from './pages/ImportLibraryPage';
+import { SearchPage } from './pages/SearchPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { UnindexedPage } from './pages/UnindexedPage';
+import { DocumentReaderModal } from './reader/DocumentReaderModal';
+import { NavSection, ReaderTarget } from './types/library';
+
+export default function App() {
+  const {
+    isDesktopMode,
+    desktopStats,
+    backendError,
+    clearBackendError,
+    folders,
+    documents,
+    bookmarks,
+    notes,
+    history,
+    activities,
+    settings,
+    setSettings,
+    indexingProgress,
+    selectAndScanDesktopFolder,
+    startIndexing,
+    pauseIndexing,
+    resumeIndexing,
+    cancelIndexing,
+    retryFailed,
+    loadDocumentDetailsForReader,
+    addBookmark,
+    removeBookmark,
+    addNote,
+    removeNote,
+    recordReadingHistory,
+    registerLocalPreviewFiles,
+    logActivity,
+  } = useLibraryState();
+
+  const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
+  const [searchQuery, setSearchQuery] = useState('"komunikasi organisasi"');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [readerTarget, setReaderTarget] = useState<ReaderTarget | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(null), 4000);
+  };
+
+  const handleOpenReader = async (target: ReaderTarget) => {
+    setReaderTarget(target);
+    if (isDesktopMode) {
+      await loadDocumentDetailsForReader(target.documentId);
+    }
+  };
+
+  const handleFilesSelected = (files: FileList) => {
+    const addedCount = registerLocalPreviewFiles(files);
+    if (addedCount > 0) {
+      showToast(
+        `${addedCount} berkas PDF/EPUB ditambahkan ke daftar pratinjau. Ekstraksi teks penuh dilakukan oleh backend Python desktop.`,
+      );
+      setActiveNav('semua-dokumen');
+    } else {
+      showToast('Tidak ditemukan berkas .pdf atau .epub pada folder yang dipilih.');
+    }
+  };
+
+  const activeReaderDoc = readerTarget
+    ? documents.find((d) => d.id === readerTarget.documentId) ?? null
+    : null;
+
+  const counts = {
+    all: documents.length,
+    pdf: documents.filter((d) => d.format === 'PDF').length,
+    epub: documents.filter((d) => d.format === 'EPUB').length,
+    unindexed: documents.filter((d) => d.indexingStatus !== 'TEXT_AVAILABLE').length,
+    bookmarks: bookmarks.length,
+    notes: notes.length,
+  };
+
+  return (
+    <div className="flex h-screen w-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <Sidebar
+        activeNav={activeNav}
+        onSelectNav={setActiveNav}
+        counts={counts}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        isDesktopMode={isDesktopMode}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <TopBar
+          activeNav={activeNav}
+          quickQuery={searchQuery}
+          onQuickQueryChange={setSearchQuery}
+          onQuickSearchSubmit={() => setActiveNav('pencarian')}
+          theme={settings.theme}
+          onToggleTheme={() =>
+            setSettings({
+              ...settings,
+              theme: settings.theme === 'dark' ? 'light' : 'dark',
+            })
+          }
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onFilesSelected={handleFilesSelected}
+          isDesktopMode={isDesktopMode}
+          onSelectDesktopFolder={() => {
+            void selectAndScanDesktopFolder();
+          }}
+        />
+
+        {toastMsg && (
+          <div className="border-b border-slate-200 bg-slate-900 px-6 py-2 text-xs text-white dark:border-slate-800 dark:bg-slate-100 dark:text-slate-950">
+            {toastMsg}
+          </div>
+        )}
+
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+          {activeNav === 'dashboard' && (
+            <DashboardPage
+              isDesktopMode={isDesktopMode}
+              desktopStats={desktopStats}
+              backendError={backendError}
+              onDismissBackendError={clearBackendError}
+              documents={documents}
+              folders={folders}
+              activities={activities}
+              indexingProgress={indexingProgress}
+              onStartIndexing={() => {
+                void startIndexing();
+              }}
+              onPauseIndexing={() => {
+                void pauseIndexing();
+              }}
+              onResumeIndexing={() => {
+                void resumeIndexing();
+              }}
+              onCancelIndexing={() => {
+                void cancelIndexing();
+              }}
+              onRetryFailed={() => {
+                void retryFailed();
+              }}
+              onSelectDesktopFolder={() => {
+                void selectAndScanDesktopFolder();
+              }}
+              onNavigate={setActiveNav}
+              onOpenExportModal={() => setExportModalOpen(true)}
+              onFilesSelected={handleFilesSelected}
+            />
+          )}
+
+          {activeNav === 'pencarian' && (
+            <SearchPage
+              documents={documents}
+              folders={folders}
+              initialQuery={searchQuery}
+              onQueryChange={setSearchQuery}
+              onOpenReader={handleOpenReader}
+            />
+          )}
+
+          {activeNav === 'semua-dokumen' && (
+            <DocumentsPage
+              title="Semua Dokumen"
+              subtitle="Seluruh berkas PDF dan EPUB yang tercatat dalam perpustakaan lokal."
+              documents={documents}
+              onOpenReader={handleOpenReader}
+            />
+          )}
+
+          {activeNav === 'pdf' && (
+            <DocumentsPage
+              title="Koleksi Dokumen PDF"
+              subtitle="Dokumen PDF dengan pelacakan ekstraksi teks per halaman (PyMuPDF)."
+              documents={documents}
+              forcedFormat="PDF"
+              onOpenReader={handleOpenReader}
+            />
+          )}
+
+          {activeNav === 'epub' && (
+            <DocumentsPage
+              title="Koleksi Buku EPUB"
+              subtitle="Buku digital EPUB lengkap dengan struktur bab, subbab, dan identitas bagian."
+              documents={documents}
+              forcedFormat="EPUB"
+              onOpenReader={handleOpenReader}
+            />
+          )}
+
+          {activeNav === 'folder' && (
+            <FoldersPage
+              folders={folders}
+              documents={documents}
+              onOpenReader={handleOpenReader}
+            />
+          )}
+
+          {activeNav === 'belum-terindeks' && (
+            <UnindexedPage
+              documents={documents}
+              onOpenReader={handleOpenReader}
+              onRetryIndex={(id) => {
+                void retryFailed(id);
+              }}
+            />
+          )}
+
+          {activeNav === 'riwayat' && (
+            <HistoryView
+              history={history}
+              documents={documents}
+              onOpenReader={handleOpenReader}
+            />
+          )}
+
+          {activeNav === 'bookmark' && (
+            <BookmarksView
+              bookmarks={bookmarks}
+              onOpenReader={handleOpenReader}
+              onRemoveBookmark={removeBookmark}
+            />
+          )}
+
+          {activeNav === 'catatan' && (
+            <NotesView
+              notes={notes}
+              documents={documents}
+              onAddNote={addNote}
+              onRemoveNote={removeNote}
+              onOpenReader={handleOpenReader}
+            />
+          )}
+
+          {activeNav === 'impor' && (
+            <ImportLibraryPage
+              documents={documents}
+              onOpenExportModal={() => setExportModalOpen(true)}
+              onImportValidated={(summary) => {
+                logActivity('import', summary);
+                showToast(summary);
+              }}
+            />
+          )}
+
+          {activeNav === 'pengaturan' && (
+            <SettingsPage
+              settings={settings}
+              onUpdateSettings={setSettings}
+              totalDocs={documents.length}
+            />
+          )}
+
+          {activeNav === 'tentang' && <AboutPage />}
+        </main>
+      </div>
+
+      <ExportModal
+        open={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        documents={documents}
+        onExported={(msg) => {
+          logActivity('import', msg);
+          showToast(msg);
+        }}
+      />
+
+      <DocumentReaderModal
+        target={readerTarget}
+        document={activeReaderDoc}
+        settings={settings}
+        onUpdateSettings={setSettings}
+        onClose={() => setReaderTarget(null)}
+        onAddBookmark={addBookmark}
+        onAddNote={addNote}
+        onRecordHistory={recordReadingHistory}
+      />
+    </div>
+  );
+}

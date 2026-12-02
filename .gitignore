@@ -1,0 +1,32 @@
+node_modules/
+build/
+dist/
+dist-electron/
+desktop/renderer/dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+backend/build/
+backend/dist/
+*.spec
+
+# Installer artifacts
+installer/dist/
+
+# Personal library & databases (NEVER commit user documents or private DBs)
+*.db
+*.db-wal
+*.db-shm
+library.db
+UniversalOfflineLibrary_Export/
+MyLibrary/
+*.pdf
+*.epub

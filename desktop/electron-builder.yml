@@ -1,0 +1,26 @@
+appId: org.universalofflinelibrary.desktop
+productName: Universal Offline Library
+directories:
+  output: ../installer/dist
+  buildResources: ../installer
+files:
+  - dist-electron/**/*
+  - renderer/dist/**/*
+extraResources:
+  - from: ../backend/dist/uol-backend.exe
+    to: backend/uol-backend.exe
+  - from: ../database
+    to: database
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: UniversalOfflineLibrary-Setup.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Universal Offline Library

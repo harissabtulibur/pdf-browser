@@ -1,0 +1,7 @@
+# Python dependencies for Universal Offline Library Desktop Backend
+PyMuPDF>=1.24.0
+EbookLib>=0.18
+beautifulsoup4>=4.12.3
+lxml>=5.2.0
+pyinstaller>=6.6.0
+pytest>=8.2.0
