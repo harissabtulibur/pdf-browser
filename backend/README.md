@@ -20,23 +20,21 @@ Dependensi yang dipasang:
 - `PyInstaller` — mengemas backend menjadi `uol-backend.exe`.
 - `pytest` — menjalankan rangkaian pengujian otomatis.
 
-## 2. Instalasi Tesseract OCR Offline (Windows — Bahasa Indonesia & Inggris)
+## 2. Tesseract OCR Offline Terbundel (`resources/ocr/`)
 
-Aplikasi menjalankan OCR **100% secara lokal** di komputer pengguna:
-1. Unduh installer **Tesseract OCR for Windows (UB-Mannheim Tesseract 5.x)** saat terhubung internet.
-2. Saat menjalankan installer secara offline/lokal, buka bagian **Additional language data (download / select)** lalu pastikan dua bahasa berikut dicentang:
-   - `Indonesian (ind)`
-   - `English (eng)`
-3. Lokasi bawaan Windows yang dideteksi otomatis oleh backend:
-   - `C:\Program Files\Tesseract-OCR\tesseract.exe`
-   - `C:\Program Files (x86)\Tesseract-OCR\tesseract.exe`
-   - `%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe`
-   - Atau direktori `tesseract` di `PATH` sistem.
-4. Verifikasi ketersediaan paket bahasa dari PowerShell:
-   ```powershell
-   tesseract --list-langs
-   ```
-   Pastikan `ind` dan `eng` muncul dalam daftar. Jika belum ada, salin berkas `ind.traineddata` dan `eng.traineddata` ke folder `tessdata\` Tesseract.
+Aplikasi menjalankan OCR **100% secara lokal dan offline** menggunakan Tesseract OCR yang dibundel di dalam installer aplikasi (tanpa bergantung pada `PATH` sistem maupun instalasi Tesseract global):
+
+- Struktur direktori bundel:
+  - `resources/ocr/tesseract.exe`
+  - `resources/ocr/dll/*.dll` (dependensi runtime Tesseract & Leptonica)
+  - `resources/ocr/tessdata/ind.traineddata` (`tessdata_fast` 4.1.0)
+  - `resources/ocr/tessdata/eng.traineddata` (`tessdata_fast` 4.1.0)
+  - `resources/ocr/tessdata/osd.traineddata` (`tessdata_fast` 4.1.0)
+- Backend mengatur `TESSDATA_PREFIX`, parameter `--tessdata-dir`, serta menambahkan `resources/ocr/dll` ke `PATH` subproses secara otomatis (aman untuk folder instalasi berspasi).
+- Untuk pengembangan lokal di Windows, jalankan sekali dari root repositori:
+  ```powershell
+  pwsh -NoProfile -ExecutionPolicy Bypass -File installer/prepare_ocr_bundle.ps1
+  ```
 
 ## 3. Menjalankan Backend Secara Manual (Mode CLI / JSON-RPC)
 

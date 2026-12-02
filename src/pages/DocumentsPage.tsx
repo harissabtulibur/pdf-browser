@@ -1,4 +1,4 @@
-import { BookOpen, FileText, LayoutGrid, List } from 'lucide-react';
+import { BookOpen, ExternalLink, FileText, FolderOpen, LayoutGrid, List } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { StatusText } from '../components/StatusText';
 import { formatBytes, formatDateId } from '../services/formatters';
@@ -11,6 +11,9 @@ interface DocumentsPageProps {
   forcedFormat?: DocumentFormat;
   isDesktopMode?: boolean;
   onOpenReader: (target: ReaderTarget) => void;
+  onOpenWithDefaultReader?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
+  onOpenWithSystemPicker?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
+  onRevealInFolder?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
 }
 
 export function DocumentsPage({
@@ -20,6 +23,9 @@ export function DocumentsPage({
   forcedFormat,
   isDesktopMode = false,
   onOpenReader,
+  onOpenWithDefaultReader,
+  onOpenWithSystemPicker,
+  onRevealInFolder,
 }: DocumentsPageProps) {
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [filterText, setFilterText] = useState('');
@@ -166,19 +172,47 @@ export function DocumentsPage({
                     {formatBytes(doc.fileSizeBytes)}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenReader({
-                          documentId: doc.id,
-                          pageNumber: doc.format === 'PDF' ? 1 : undefined,
-                          chapterId: doc.epubChapters?.[0]?.id,
-                        })
-                      }
-                      className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-900 hover:text-white dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-100 dark:hover:text-slate-950"
-                    >
-                      Buka
-                    </button>
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenReader({
+                            documentId: doc.id,
+                            pageNumber: doc.format === 'PDF' ? 1 : undefined,
+                            chapterId: doc.epubChapters?.[0]?.id,
+                          })
+                        }
+                        className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-900 hover:text-white dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-100 dark:hover:text-slate-950"
+                      >
+                        Buka
+                      </button>
+                      {onOpenWithSystemPicker && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onOpenWithSystemPicker(doc);
+                          }}
+                          title="Pilih Aplikasi Pembaca (Open With... path file asli)"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>Open With</span>
+                        </button>
+                      )}
+                      {onRevealInFolder && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onRevealInFolder(doc);
+                          }}
+                          title="Tampilkan lokasi berkas asli di Explorer"
+                          aria-label={`Tampilkan ${doc.fileName} di Explorer`}
+                          className="rounded-md border border-slate-200 p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -208,25 +242,40 @@ export function DocumentsPage({
                 </p>
               </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
                 <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
                   {doc.format === 'PDF'
                     ? `${doc.totalPages} halaman`
                     : `${doc.totalSections} bagian`}
                 </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenReader({
-                      documentId: doc.id,
-                      pageNumber: doc.format === 'PDF' ? 1 : undefined,
-                      chapterId: doc.epubChapters?.[0]?.id,
-                    })
-                  }
-                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200"
-                >
-                  Baca Dokumen
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {onOpenWithDefaultReader && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onOpenWithDefaultReader(doc);
+                      }}
+                      title="Buka path asli dengan Reader Bawaan Sistem (Adobe / OS)"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>Reader OS</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenReader({
+                        documentId: doc.id,
+                        pageNumber: doc.format === 'PDF' ? 1 : undefined,
+                        chapterId: doc.epubChapters?.[0]?.id,
+                      })
+                    }
+                    className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200"
+                  >
+                    Baca Dokumen
+                  </button>
+                </div>
               </div>
             </article>
           ))}

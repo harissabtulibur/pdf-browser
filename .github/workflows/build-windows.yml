@@ -38,6 +38,10 @@ jobs:
         run: |
           node -e "const fs = require('fs'); fs.mkdirSync('desktop/renderer/dist', { recursive: true }); fs.cpSync('dist', 'desktop/renderer/dist', { recursive: true, force: true });"
 
+      - name: Prepare bundled Tesseract OCR (v5.5.0.20241111 + tessdata_fast 4.1.0)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/prepare_ocr_bundle.ps1
+
       - name: Upgrade pip
         working-directory: backend
         run: python -m pip install --upgrade pip
@@ -46,8 +50,12 @@ jobs:
         working-directory: backend
         run: pip install -r requirements.txt
 
-      - name: Run Python unit tests (pytest + unittest)
+      - name: Run Python unit tests including bundled OCR tests (pytest)
         working-directory: backend
+        env:
+          UOL_OCR_DIR: ${{ github.workspace }}\resources\ocr
+          UOL_TESSDATA_DIR: ${{ github.workspace }}\resources\ocr\tessdata
+          TESSDATA_PREFIX: ${{ github.workspace }}\resources\ocr\tessdata
         run: pytest ../tests -v
 
       - name: Bundle Python backend with PyInstaller
@@ -82,7 +90,7 @@ jobs:
         working-directory: desktop
         run: npm run package:win
 
-      - name: Verify NSIS installer artifact
+      - name: Verify NSIS installer and bundled OCR payload
         shell: pwsh
         run: |
           $exe = "installer/dist/UniversalOfflineLibrary-Setup.exe"
@@ -92,6 +100,45 @@ jobs:
           $item = Get-Item $exe
           if ($item.Length -lt 1048576) {
             throw "Ukuran installer tidak wajar ($($item.Length) bytes)."
+          }
+
+          $unpackedOcr = "installer/dist/win-unpacked/resources/ocr"
+          $reqFiles = @(
+            "$unpackedOcr/tesseract.exe",
+            "$unpackedOcr/tessdata/ind.traineddata",
+            "$unpackedOcr/tessdata/eng.traineddata",
+            "$unpackedOcr/tessdata/osd.traineddata"
+          )
+          foreach ($f in $reqFiles) {
+            if (-not (Test-Path $f)) {
+              throw "Komponen OCR tidak ditemukan di paket installer (win-unpacked): $f"
+            }
+          }
+          $dlls = Get-ChildItem -Path "$unpackedOcr/dll" -Filter "*.dll" -ErrorAction SilentlyContinue
+          if (-not $dlls -or $dlls.Count -eq 0) {
+            throw "Direktori DLL OCR di dalam paket installer kosong: $unpackedOcr/dll"
+          }
+
+          $env:PATH = (Resolve-Path "$unpackedOcr/dll").Path + ";" + (Resolve-Path $unpackedOcr).Path + ";$env:SystemRoot\System32;$env:SystemRoot"
+          $env:TESSDATA_PREFIX = (Resolve-Path "$unpackedOcr/tessdata").Path
+          $ver = & "$unpackedOcr/tesseract.exe" --version 2>&1 | Out-String
+          $langs = & "$unpackedOcr/tesseract.exe" --tessdata-dir "$unpackedOcr/tessdata" --list-langs 2>&1 | Out-String
+          if ($langs -notmatch "(?m)^\s*ind\s*$" -or $langs -notmatch "(?m)^\s*eng\s*$") {
+            throw "Verifikasi bahasa pada paket win-unpacked gagal!`n$langs"
+          }
+
+          $installerMb = [math]::Round($item.Length / 1MB, 2)
+          $ocrBytes = (Get-ChildItem -Path $unpackedOcr -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          $ocrMb = [math]::Round($ocrBytes / 1MB, 2)
+          Write-Host "Installer verified: $exe ($installerMb MB) | Bundled OCR: $ocrMb MB ($($dlls.Count) DLLs)"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            @(
+              "### Universal Offline Library — Windows Build Summary"
+              "- **Installer**: ``UniversalOfflineLibrary-Setup.exe`` (**$installerMb MB**)"
+              "- **Bundled OCR Payload**: **$ocrMb MB** ($($dlls.Count) DLLs in ``resources/ocr/dll``)"
+              "- **Tesseract Version**: ``$($ver.Trim().Split("`n")[0])``"
+              "- **Bundled Languages**: ``ind``, ``eng``, ``osd`` (``tessdata_fast 4.1.0``)"
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
 
       - name: Upload Windows Installer Artifact

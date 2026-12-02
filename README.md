@@ -9,7 +9,7 @@
 - **Manajemen Koleksi & Pemindaian Cerdas**: Mendukung ribuan PDF & EPUB dalam struktur folder bertingkat dengan deteksi incremental (baru, berubah, duplikat SHA-256, hilang) dan perlindungan symlink/path traversal.
 - **Ekstraksi Teks & OCR Lokal Hemat RAM**:
   - Ekstraksi teks PDF per halaman via **PyMuPDF** + ekstraksi bab/subbab EPUB via **EbookLib** & **BeautifulSoup4**.
-  - Antrean **Tesseract OCR offline** (`ind` + `eng`) khusus untuk halaman pindai/gambar tanpa teks memadai, dengan dukungan pause/resume/cancel dan diagnostik error detail.
+  - **Tesseract OCR offline terbundel langsung di installer** (`tesseract.exe` + DLL + `tessdata_fast` `ind`, `eng`, `osd`) tanpa perlu instalasi Tesseract terpisah, lengkap dengan antrean bertahap, pause/resume/cancel, dan diagnostik error detail.
 - **Mesin Pencari Dua Lapisan (SQLite FTS5)**:
   - Layer A (`content_chunks_fts`): pencarian isi halaman PDF, hasil OCR, dan bab EPUB lengkap dengan cuplikan (*snippet*) serta peringkat relevansi.
   - Layer B (`documents_metadata_fts`): fallback judul, pengarang, dan path folder untuk dokumen yang belum/gagal terindeks.
@@ -65,5 +65,5 @@ pytest ../tests -v
 ```
 
 ### Build Installer Windows (`.exe`)
-Lihat panduan lengkap di [`installer/README.md`](installer/README.md) dan [`backend/README.md`](backend/README.md) untuk pemasangan Tesseract OCR offline.
-Workflow `.github/workflows/build-windows.yml` akan otomatis menguji dan menghasilkan artefak `UniversalOfflineLibrary-Setup.exe` pada runner `windows-latest`.
+Lihat panduan lengkap di [`installer/README.md`](installer/README.md) dan [`backend/README.md`](backend/README.md).
+Workflow `.github/workflows/build-windows.yml` akan menyiapkan bundel OCR, menguji backend + OCR, dan menghasilkan artefak `UniversalOfflineLibrary-Setup.exe` pada runner `windows-latest`.

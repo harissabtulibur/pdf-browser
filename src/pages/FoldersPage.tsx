@@ -1,4 +1,12 @@
-import { BookOpen, ChevronDown, ChevronRight, FileText, Folder } from 'lucide-react';
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  Folder,
+  FolderOpen,
+} from 'lucide-react';
 import { useState } from 'react';
 import { StatusText } from '../components/StatusText';
 import { formatBytes } from '../services/formatters';
@@ -8,9 +16,18 @@ interface FoldersPageProps {
   folders: FolderNode[];
   documents: LibraryDocument[];
   onOpenReader: (target: ReaderTarget) => void;
+  onOpenWithDefaultReader?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
+  onOpenWithSystemPicker?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
+  onRevealInFolder?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
 }
 
-export function FoldersPage({ folders, documents, onOpenReader }: FoldersPageProps) {
+export function FoldersPage({
+  folders,
+  documents,
+  onOpenReader,
+  onOpenWithSystemPicker,
+  onRevealInFolder,
+}: FoldersPageProps) {
   const [selectedFolderPath, setSelectedFolderPath] = useState<string>(
     folders[0]?.relativePath ?? '',
   );
@@ -156,19 +173,47 @@ export function FoldersPage({ folders, documents, onOpenReader }: FoldersPagePro
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenReader({
-                      documentId: doc.id,
-                      pageNumber: doc.format === 'PDF' ? 1 : undefined,
-                      chapterId: doc.epubChapters?.[0]?.id,
-                    })
-                  }
-                  className="shrink-0 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-900 hover:text-white dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-100 dark:hover:text-slate-950"
-                >
-                  Buka Dokumen
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {onOpenWithSystemPicker && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onOpenWithSystemPicker(doc);
+                      }}
+                      title="Pilih Aplikasi Pembaca (Open With... path file asli)"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Open With</span>
+                    </button>
+                  )}
+                  {onRevealInFolder && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onRevealInFolder(doc);
+                      }}
+                      title="Tampilkan di Explorer"
+                      aria-label={`Tampilkan ${doc.fileName} di Explorer`}
+                      className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenReader({
+                        documentId: doc.id,
+                        pageNumber: doc.format === 'PDF' ? 1 : undefined,
+                        chapterId: doc.epubChapters?.[0]?.id,
+                      })
+                    }
+                    className="shrink-0 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-900 hover:text-white dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-100 dark:hover:text-slate-950"
+                  >
+                    Buka Dokumen
+                  </button>
+                </div>
               </div>
             ))}
           </div>

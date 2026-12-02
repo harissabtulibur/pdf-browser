@@ -24,6 +24,10 @@ from reader_service import (
     add_note,
     delete_bookmark,
     delete_note,
+    get_direct_epub_chapter_content,
+    get_direct_epub_metadata_and_toc,
+    get_direct_epub_resource,
+    get_direct_pdf_file_info,
     get_epub_chapter_content,
     get_epub_metadata_and_toc,
     get_epub_resource,
@@ -34,9 +38,13 @@ from reader_service import (
     get_reading_history,
     list_bookmarks,
     list_notes,
+    read_direct_pdf_byte_range,
     read_pdf_byte_range,
     reset_document_reader_settings,
+    resolve_document_real_path,
     save_reader_settings,
+    search_direct_epub_text,
+    search_direct_pdf_text,
     search_within_epub,
     search_within_pdf,
     update_note,
@@ -599,6 +607,68 @@ def handle_command(
         if doc_id is None:
             return err("Parameter document_id wajib diisi.")
         return ok(reset_document_reader_settings(db, int(doc_id)))
+
+    if action == "resolve_document_real_path":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(resolve_document_real_path(db, int(doc_id)))
+
+    if action == "get_direct_pdf_file_info":
+        file_path = payload.get("file_path")
+        if not isinstance(file_path, str) or not file_path.strip():
+            return err("Parameter file_path wajib diisi.")
+        return ok(get_direct_pdf_file_info(file_path))
+
+    if action == "read_direct_pdf_byte_range":
+        file_path = payload.get("file_path")
+        if not isinstance(file_path, str) or not file_path.strip():
+            return err("Parameter file_path wajib diisi.")
+        return ok(
+            read_direct_pdf_byte_range(
+                file_path,
+                int(payload.get("offset", 0)),
+                int(payload.get("length", 262144)),
+            )
+        )
+
+    if action == "search_direct_pdf_text":
+        file_path = payload.get("file_path")
+        if not isinstance(file_path, str) or not file_path.strip():
+            return err("Parameter file_path wajib diisi.")
+        return ok(search_direct_pdf_text(file_path, str(payload.get("query", ""))))
+
+    if action == "get_direct_epub_metadata_and_toc":
+        file_path = payload.get("file_path")
+        if not isinstance(file_path, str) or not file_path.strip():
+            return err("Parameter file_path wajib diisi.")
+        return ok(get_direct_epub_metadata_and_toc(file_path))
+
+    if action == "get_direct_epub_chapter_content":
+        file_path = payload.get("file_path")
+        if not isinstance(file_path, str) or not file_path.strip():
+            return err("Parameter file_path wajib diisi.")
+        ch_id = payload.get("chapter_id")
+        return ok(
+            get_direct_epub_chapter_content(
+                file_path,
+                chapter_id=int(ch_id) if ch_id is not None else None,
+                section_identifier=payload.get("section_identifier"),
+            )
+        )
+
+    if action == "get_direct_epub_resource":
+        file_path = payload.get("file_path")
+        res_path = payload.get("resource_path")
+        if not isinstance(file_path, str) or not file_path.strip() or not isinstance(res_path, str):
+            return err("Parameter file_path dan resource_path wajib diisi.")
+        return ok(get_direct_epub_resource(file_path, res_path))
+
+    if action == "search_direct_epub_text":
+        file_path = payload.get("file_path")
+        if not isinstance(file_path, str) or not file_path.strip():
+            return err("Parameter file_path wajib diisi.")
+        return ok(search_direct_epub_text(file_path, str(payload.get("query", ""))))
 
     return err(f"Aksi tidak dikenal: {action}")
 

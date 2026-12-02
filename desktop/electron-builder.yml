@@ -11,12 +11,23 @@ extraResources:
     to: backend/uol-backend.exe
   - from: ../database
     to: database
+  - from: ../resources/ocr
+    to: ocr
 win:
   target:
     - target: nsis
       arch:
         - x64
   artifactName: UniversalOfflineLibrary-Setup.exe
+fileAssociations:
+  - ext: pdf
+    name: Portable Document Format
+    description: Dokumen PDF
+    role: Viewer
+  - ext: epub
+    name: Electronic Publication
+    description: Buku Digital EPUB
+    role: Viewer
 nsis:
   oneClick: false
   perMachine: false

@@ -19,8 +19,13 @@ backend/build/
 backend/dist/
 *.spec
 
-# Installer artifacts
+# Installer & bundled OCR binaries (downloaded/prepared during Windows build)
 installer/dist/
+installer/.ocr-stage/
+resources/ocr/*.exe
+resources/ocr/dll/
+resources/ocr/tessdata/*.traineddata
+resources/ocr/ocr-bundle-manifest.json
 
 # Personal library & databases (NEVER commit user documents, exports, or private DBs)
 *.db

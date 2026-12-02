@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  FileUp,
   FolderPlus,
   PackageCheck,
   PackageOpen,
@@ -48,6 +49,7 @@ interface DashboardPageProps {
   onNavigate: (nav: NavSection) => void;
   onOpenExportModal: () => void;
   onFilesSelected: (files: FileList) => void;
+  onOpenDirectFile?: (files?: FileList) => void;
   onResetDatabase: () => Promise<{ ok: boolean; message: string }>;
   lastOpenedDocument?: ReadingHistoryItem | null;
   onOpenReader?: (target: ReaderTarget) => void;
@@ -74,11 +76,13 @@ export function DashboardPage({
   onNavigate,
   onOpenExportModal,
   onFilesSelected,
+  onOpenDirectFile,
   onResetDatabase,
   lastOpenedDocument,
   onOpenReader,
 }: DashboardPageProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const directFileInputRef = useRef<HTMLInputElement>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResettingDb, setIsResettingDb] = useState(false);
 
@@ -174,6 +178,18 @@ export function DashboardPage({
           }
         }}
       />
+      <input
+        ref={directFileInputRef}
+        type="file"
+        accept=".pdf,.epub"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0 && onOpenDirectFile) {
+            onOpenDirectFile(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
 
       {backendError && (
         <div
@@ -215,6 +231,22 @@ export function DashboardPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenDirectFile && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isDesktopMode) {
+                  onOpenDirectFile();
+                } else {
+                  directFileInputRef.current?.click();
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              <span>Buka File di Reader...</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -374,7 +406,7 @@ export function DashboardPage({
               onClick={() => onNavigate('pengaturan')}
               className="shrink-0 rounded-md border border-amber-300 bg-white px-3 py-1.5 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200"
             >
-              Lihat Petunjuk OCR
+              Lihat Status OCR
             </button>
           </div>
         </div>

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
   FileText,
   FolderOpen,
   FolderSearch,
@@ -48,6 +49,9 @@ interface SearchPageProps {
   onDeleteSearchHistory: (id: string) => void;
   onClearSearchHistory: () => void;
   onOpenReader: (target: ReaderTarget) => void;
+  onOpenWithDefaultReader?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
+  onOpenWithSystemPicker?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
+  onRevealInFolder?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
   onRelocateDocument: (docId: string) => Promise<{ ok: boolean; message: string }>;
   onNavigate?: (nav: NavSection) => void;
 }
@@ -74,6 +78,9 @@ export function SearchPage({
   onDeleteSearchHistory,
   onClearSearchHistory,
   onOpenReader,
+  onOpenWithDefaultReader,
+  onOpenWithSystemPicker,
+  onRevealInFolder,
   onRelocateDocument,
   onNavigate,
 }: SearchPageProps) {
@@ -779,6 +786,43 @@ export function SearchPage({
                             ? 'BUKA HALAMAN'
                             : 'BUKA BAGIAN'}
                       </button>
+
+                      {!item.isMissing && (onOpenWithSystemPicker || onOpenWithDefaultReader || onRevealInFolder) && (
+                        <div className="flex items-center gap-1.5">
+                          {onOpenWithSystemPicker && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const matchedDoc = documents.find((d) => d.id === item.documentId);
+                                if (matchedDoc) {
+                                  void onOpenWithSystemPicker(matchedDoc);
+                                }
+                              }}
+                              title="Pilih Aplikasi Pembaca (Open With... path file asli)"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              <span>Open With</span>
+                            </button>
+                          )}
+                          {onRevealInFolder && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const matchedDoc = documents.find((d) => d.id === item.documentId);
+                                if (matchedDoc) {
+                                  void onRevealInFolder(matchedDoc);
+                                }
+                              }}
+                              title="Tampilkan lokasi asli file di Explorer"
+                              aria-label={`Tampilkan ${item.fileName} di Explorer`}
+                              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                            >
+                              <FolderOpen className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       {item.isMissing && (
                         <button

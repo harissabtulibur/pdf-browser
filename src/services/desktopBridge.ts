@@ -1,3 +1,10 @@
+export interface ExternalReaderFileDescriptor {
+  filePath: string;
+  fileName: string;
+  format: 'PDF' | 'EPUB';
+  sizeBytes: number;
+}
+
 export interface UolDesktopBridge {
   isDesktop: boolean;
   getRuntimeInfo?: () => Promise<{ appVersion: string; userDataPath: string; dbPath: string }>;
@@ -5,6 +12,12 @@ export interface UolDesktopBridge {
   selectDocumentFile?: () => Promise<string | null>;
   selectExportZipPath?: () => Promise<string | null>;
   selectImportZipFile?: () => Promise<string | null>;
+  openReaderFileDialog?: () => Promise<ExternalReaderFileDescriptor | null>;
+  openWithDefaultReader?: (params: { documentId?: number; filePath?: string }) => Promise<{ ok: boolean; filePath: string }>;
+  openWithSystemPicker?: (params: { documentId?: number; filePath?: string }) => Promise<{ ok: boolean; filePath: string }>;
+  revealInFolder?: (params: { documentId?: number; filePath?: string }) => Promise<{ ok: boolean; filePath: string }>;
+  consumePendingExternalFile?: () => Promise<ExternalReaderFileDescriptor | null>;
+  onOpenExternalFile?: (callback: (file: ExternalReaderFileDescriptor) => void) => () => void;
   invokeBackend: (payload: Record<string, unknown>) => Promise<unknown>;
   scanFolder?: (folderPath: string) => Promise<unknown>;
   getDocuments?: (filters?: Record<string, unknown>) => Promise<unknown>;
@@ -130,4 +143,57 @@ export async function invokeDesktopBackend<T = unknown>(
     return (await window.uolDesktop.invokeBackend(payload)) as T;
   }
   return null;
+}
+
+export async function openDesktopReaderFileDialog(): Promise<ExternalReaderFileDescriptor | null> {
+  if (window.uolDesktop?.openReaderFileDialog) {
+    return window.uolDesktop.openReaderFileDialog();
+  }
+  return null;
+}
+
+export async function openDesktopWithDefaultReader(params: {
+  documentId?: number;
+  filePath?: string;
+}): Promise<{ ok: boolean; filePath: string } | null> {
+  if (window.uolDesktop?.openWithDefaultReader) {
+    return window.uolDesktop.openWithDefaultReader(params);
+  }
+  return null;
+}
+
+export async function openDesktopWithSystemPicker(params: {
+  documentId?: number;
+  filePath?: string;
+}): Promise<{ ok: boolean; filePath: string } | null> {
+  if (window.uolDesktop?.openWithSystemPicker) {
+    return window.uolDesktop.openWithSystemPicker(params);
+  }
+  return null;
+}
+
+export async function revealDesktopInFolder(params: {
+  documentId?: number;
+  filePath?: string;
+}): Promise<{ ok: boolean; filePath: string } | null> {
+  if (window.uolDesktop?.revealInFolder) {
+    return window.uolDesktop.revealInFolder(params);
+  }
+  return null;
+}
+
+export async function consumePendingDesktopExternalFile(): Promise<ExternalReaderFileDescriptor | null> {
+  if (window.uolDesktop?.consumePendingExternalFile) {
+    return window.uolDesktop.consumePendingExternalFile();
+  }
+  return null;
+}
+
+export function onDesktopOpenExternalFile(
+  callback: (file: ExternalReaderFileDescriptor) => void,
+): () => void {
+  if (window.uolDesktop?.onOpenExternalFile) {
+    return window.uolDesktop.onOpenExternalFile(callback);
+  }
+  return () => {};
 }

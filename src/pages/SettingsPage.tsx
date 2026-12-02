@@ -18,6 +18,7 @@ interface SettingsPageProps {
   isDesktopMode: boolean;
   runtimeInfo?: DesktopRuntimeInfo | null;
   onOpenExportModal?: () => void;
+  onRefreshOcrCapabilities?: () => Promise<OcrCapabilities>;
   onRebuildFtsIndex?: () => Promise<{ ok: boolean; message: string }>;
   onResetDatabase: () => Promise<{ ok: boolean; message: string }>;
   onOptimizeDatabase: () => Promise<{ ok: boolean; message: string }>;
@@ -31,6 +32,7 @@ export function SettingsPage({
   isDesktopMode,
   runtimeInfo,
   onOpenExportModal,
+  onRefreshOcrCapabilities,
   onRebuildFtsIndex,
   onResetDatabase,
   onOptimizeDatabase,
@@ -268,27 +270,92 @@ export function SettingsPage({
         </div>
       </section>
 
-      {/* D. OCR Offline (Tesseract Lokal) */}
+      {/* D. OCR Offline (Tesseract Lokal Terbundel) */}
       <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            D. Pengaturan OCR Offline (Tesseract Lokal)
+            D. Pengaturan OCR Offline (Tesseract Terbundel)
           </h2>
-          {ocrCapabilities.ready ? (
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>Tesseract Siap ({ocrCapabilities.installed_languages.join(', ')})</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-400">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              <span>Tesseract / Bahasa Belum Lengkap</span>
-            </span>
-          )}
+          <div className="flex items-center gap-3">
+            {ocrCapabilities.ready ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>
+                  OCR siap digunakan — Bahasa Indonesia dan Inggris
+                  {ocrCapabilities.tesseract_version
+                    ? ` (v${ocrCapabilities.tesseract_version})`
+                    : ''}
+                </span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-400">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                <span>Komponen OCR Terbundel Bermasalah</span>
+              </span>
+            )}
+            {onRefreshOcrCapabilities && (
+              <button
+                type="button"
+                onClick={() => {
+                  void onRefreshOcrCapabilities().then((cap) => {
+                    showNotice(cap.notice);
+                  });
+                }}
+                className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Periksa Ulang OCR
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-          <p className="leading-relaxed">{ocrCapabilities.notice}</p>
+        <div
+          className={`space-y-2 rounded-md border p-3 text-xs ${
+            ocrCapabilities.ready
+              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/20 dark:text-emerald-200'
+              : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300'
+          }`}
+        >
+          <p className="font-medium leading-relaxed">{ocrCapabilities.notice}</p>
+          <div className="grid grid-cols-1 gap-2 pt-1 text-[11px] opacity-90 sm:grid-cols-3">
+            <div>
+              Versi Tesseract:{' '}
+              <span className="font-mono-data font-semibold">
+                {ocrCapabilities.tesseract_version || (isDesktopMode ? 'Tidak terdeteksi' : 'DEMO')}
+              </span>
+            </div>
+            <div>
+              Bahasa Terdeteksi:{' '}
+              <span className="font-mono-data font-semibold">
+                {ocrCapabilities.installed_languages.length > 0
+                  ? ocrCapabilities.installed_languages.join(', ')
+                  : '-'}
+              </span>
+            </div>
+            <div>
+              Mode Bundel:{' '}
+              <span className="font-semibold">
+                {ocrCapabilities.bundled
+                  ? 'Internal Aplikasi (Offline)'
+                  : isDesktopMode
+                    ? 'Tidak terdeteksi'
+                    : 'Pratinjau Browser'}
+              </span>
+            </div>
+          </div>
+          {ocrCapabilities.tesseract_path && (
+            <div className="break-all font-mono-data text-[11px] opacity-80">
+              Lokasi OCR: {ocrCapabilities.tesseract_path}
+              {ocrCapabilities.tessdata_dir ? ` · tessdata: ${ocrCapabilities.tessdata_dir}` : ''}
+            </div>
+          )}
+          {ocrCapabilities.error_details && ocrCapabilities.error_details.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-[11px] text-rose-700 dark:text-rose-300">
+              {ocrCapabilities.error_details.map((errItem) => (
+                <li key={errItem}>Detail error: {errItem}</li>
+              ))}
+            </ul>
+          )}
           {ocrCapabilities.install_instructions.length > 0 && (
             <ul className="mt-2 space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
               {ocrCapabilities.install_instructions.map((step) => (

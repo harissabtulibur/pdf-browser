@@ -15,6 +15,39 @@ contextBridge.exposeInMainWorld('uolDesktop', {
     ipcRenderer.invoke('dialog:selectExportZipPath'),
   selectImportZipFile: (): Promise<string | null> =>
     ipcRenderer.invoke('dialog:selectImportZipFile'),
+  openReaderFileDialog: (): Promise<{
+    filePath: string;
+    fileName: string;
+    format: 'PDF' | 'EPUB';
+    sizeBytes: number;
+  } | null> => ipcRenderer.invoke('dialog:openReaderFile'),
+  openWithDefaultReader: (params: { documentId?: number; filePath?: string }) =>
+    ipcRenderer.invoke('shell:openWithDefaultReader', params),
+  openWithSystemPicker: (params: { documentId?: number; filePath?: string }) =>
+    ipcRenderer.invoke('shell:openWithSystemPicker', params),
+  revealInFolder: (params: { documentId?: number; filePath?: string }) =>
+    ipcRenderer.invoke('shell:revealInFolder', params),
+  consumePendingExternalFile: () => ipcRenderer.invoke('app:consumePendingExternalFile'),
+  onOpenExternalFile: (
+    callback: (file: {
+      filePath: string;
+      fileName: string;
+      format: 'PDF' | 'EPUB';
+      sizeBytes: number;
+    }) => void,
+  ) => {
+    const handler = (
+      _event: unknown,
+      payload: {
+        filePath: string;
+        fileName: string;
+        format: 'PDF' | 'EPUB';
+        sizeBytes: number;
+      },
+    ) => callback(payload);
+    ipcRenderer.on('reader:open-external-file', handler);
+    return () => ipcRenderer.removeListener('reader:open-external-file', handler);
+  },
   invokeBackend: (payload: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke('backend:invoke', payload),
   scanFolder: (folderPath: string) => invoke('scan_folder', { folder_path: folderPath }),
@@ -116,4 +149,27 @@ contextBridge.exposeInMainWorld('uolDesktop', {
     }),
   resetDocumentReaderSettings: (documentId: number) =>
     invoke('reset_document_reader_settings', { document_id: documentId }),
+  resolveDocumentRealPath: (documentId: number) =>
+    invoke('resolve_document_real_path', { document_id: documentId }),
+  getDirectPdfFileInfo: (filePath: string) =>
+    invoke('get_direct_pdf_file_info', { file_path: filePath }),
+  readDirectPdfByteRange: (filePath: string, offset: number, length: number) =>
+    invoke('read_direct_pdf_byte_range', { file_path: filePath, offset, length }),
+  searchDirectPdfText: (filePath: string, query: string) =>
+    invoke('search_direct_pdf_text', { file_path: filePath, query }),
+  getDirectEpubMetadataAndToc: (filePath: string) =>
+    invoke('get_direct_epub_metadata_and_toc', { file_path: filePath }),
+  getDirectEpubChapterContent: (
+    filePath: string,
+    options: { chapterId?: number; sectionIdentifier?: string } = {},
+  ) =>
+    invoke('get_direct_epub_chapter_content', {
+      file_path: filePath,
+      ...(options.chapterId !== undefined ? { chapter_id: options.chapterId } : {}),
+      ...(options.sectionIdentifier ? { section_identifier: options.sectionIdentifier } : {}),
+    }),
+  getDirectEpubResource: (filePath: string, resourcePath: string) =>
+    invoke('get_direct_epub_resource', { file_path: filePath, resource_path: resourcePath }),
+  searchDirectEpubText: (filePath: string, query: string) =>
+    invoke('search_direct_epub_text', { file_path: filePath, query }),
 });

@@ -402,6 +402,7 @@ def get_pdf_file_info(db: LibraryDatabase, document_id: int) -> dict[str, Any]:
         "document_id": document_id,
         "title": doc_dict["title"],
         "relative_path": doc_dict["relative_path"],
+        "absolute_path": str(abs_path) if abs_path else None,
         "file_size": actual_size,
         "total_pages": int(doc_dict.get("total_pages") or 0),
         "extracted_pages": extracted_pages,
@@ -725,6 +726,8 @@ def get_epub_metadata_and_toc(db: LibraryDatabase, document_id: int) -> dict[str
             "document_id": document_id,
             "title": doc_dict["title"],
             "author": doc_dict.get("author") or "Tidak Diketahui",
+            "relative_path": doc_dict["relative_path"],
+            "absolute_path": None,
             "file_exists_on_disk": False,
             "error": missing_err,
             "cover_data_url": None,
@@ -822,6 +825,8 @@ def get_epub_metadata_and_toc(db: LibraryDatabase, document_id: int) -> dict[str
         "document_id": document_id,
         "title": pkg.get("title") or doc_dict["title"],
         "author": pkg.get("author") or doc_dict.get("author") or "Tidak Diketahui",
+        "relative_path": doc_dict["relative_path"],
+        "absolute_path": str(abs_path),
         "file_exists_on_disk": True,
         "error": None,
         "cover_data_url": cover_data_url,
@@ -1483,3 +1488,426 @@ def reset_document_reader_settings(db: LibraryDatabase, document_id: int) -> dic
     with db.connect() as conn:
         conn.execute("DELETE FROM reader_settings WHERE scope = ?", (f"doc:{document_id}",))
     return get_reader_settings(db, document_id)
+
+
+# ---------------- Direct Real-Path Reader & System Open Helpers ----------------
+
+
+def resolve_document_real_path(db: LibraryDatabase, document_id: int) -> dict[str, Any]:
+    """Resolve and verify the real physical path on disk for a library document."""
+    doc_dict, abs_path, missing_err = _resolve_document_path(db, document_id)
+    return {
+        "document_id": document_id,
+        "format": str(doc_dict.get("format") or ""),
+        "title": str(doc_dict.get("title") or ""),
+        "relative_path": str(doc_dict.get("relative_path") or ""),
+        "absolute_path": str(abs_path) if abs_path else None,
+        "file_exists_on_disk": abs_path is not None,
+        "error": missing_err,
+    }
+
+
+def _validate_direct_file_path(file_path: str, expected_ext: str) -> Path:
+    if not file_path or not isinstance(file_path, str):
+        raise ValueError("Path berkas wajib diisi.")
+    candidate = Path(file_path)
+    if candidate.is_symlink():
+        raise FileNotFoundError(f"Berkas symlink tidak diizinkan: {file_path}")
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        raise FileNotFoundError(f"Path berkas tidak dapat diakses: {exc}") from exc
+    if resolved.is_symlink() or not resolved.is_file():
+        raise FileNotFoundError(f"Berkas tidak ditemukan di disk: {file_path}")
+    if resolved.suffix.lower() != expected_ext:
+        raise ValueError(f"Ekstensi berkas harus {expected_ext}, ditemukan {resolved.suffix or '(kosong)'}.")
+    return resolved
+
+
+def get_direct_pdf_file_info(file_path: str) -> dict[str, Any]:
+    abs_path = _validate_direct_file_path(file_path, ".pdf")
+    file_size = abs_path.stat().st_size
+    title = abs_path.stem
+    author = "Tidak Diketahui"
+    total_pages = 0
+    try:
+        import fitz  # type: ignore
+
+        with fitz.open(str(abs_path)) as doc:
+            total_pages = len(doc)
+            meta = doc.metadata or {}
+            if str(meta.get("title") or "").strip():
+                title = str(meta["title"]).strip()
+            if str(meta.get("author") or "").strip():
+                author = str(meta["author"]).strip()
+    except Exception:
+        pass
+
+    return {
+        "file_path": str(abs_path),
+        "file_name": abs_path.name,
+        "title": title,
+        "author": author,
+        "file_size": file_size,
+        "total_pages": total_pages,
+        "file_exists_on_disk": True,
+        "error": None,
+    }
+
+
+def read_direct_pdf_byte_range(file_path: str, offset: int, length: int) -> dict[str, Any]:
+    if offset < 0 or length <= 0 or length > MAX_PDF_RANGE_BYTES:
+        raise ValueError(
+            f"Rentang pembacaan byte PDF tidak valid (maksimal {MAX_PDF_RANGE_BYTES} byte per permintaan)."
+        )
+    abs_path = _validate_direct_file_path(file_path, ".pdf")
+    file_size = abs_path.stat().st_size
+    if offset >= file_size:
+        return {
+            "file_path": str(abs_path),
+            "offset": offset,
+            "bytes_read": 0,
+            "file_size": file_size,
+            "data_base64": "",
+        }
+    with abs_path.open("rb") as fh:
+        fh.seek(offset)
+        chunk = fh.read(length)
+    return {
+        "file_path": str(abs_path),
+        "offset": offset,
+        "bytes_read": len(chunk),
+        "file_size": file_size,
+        "data_base64": base64.b64encode(chunk).decode("ascii"),
+    }
+
+
+def search_direct_pdf_text(file_path: str, query: str) -> dict[str, Any]:
+    abs_path = _validate_direct_file_path(file_path, ".pdf")
+    parsed = parse_search_query(query)
+    terms = parsed["all_terms"]
+    if not terms:
+        return {
+            "file_path": str(abs_path),
+            "searchable_available": True,
+            "total_occurrences": 0,
+            "matches": [],
+            "notice": None,
+        }
+
+    try:
+        import fitz  # type: ignore
+    except ImportError:
+        return {
+            "file_path": str(abs_path),
+            "searchable_available": False,
+            "total_occurrences": 0,
+            "matches": [],
+            "notice": "Pencarian teks langsung membutuhkan PyMuPDF pada backend.",
+        }
+
+    phrases_low = [p.lower() for p in parsed["phrases"]]
+    words_low = [w.lower() for w in parsed["words"]]
+    all_low = [t.lower() for t in terms]
+    matches: list[dict[str, Any]] = []
+    total_occurrences = 0
+    any_text = False
+
+    with fitz.open(str(abs_path)) as doc:
+        if getattr(doc, "needs_pass", False):
+            return {
+                "file_path": str(abs_path),
+                "searchable_available": False,
+                "total_occurrences": 0,
+                "matches": [],
+                "notice": "PDF ini dilindungi kata sandi.",
+            }
+        for idx in range(len(doc)):
+            text = doc.load_page(idx).get_text("text") or ""
+            if text.strip():
+                any_text = True
+            else:
+                continue
+            low = text.lower()
+            if not (all(p in low for p in phrases_low) and all(w in low for w in words_low)):
+                continue
+            count = sum(low.count(t) for t in all_low)
+            total_occurrences += max(1, count)
+            first_pos = len(low)
+            for t in all_low:
+                pos = low.find(t)
+                if pos != -1 and pos < first_pos:
+                    first_pos = pos
+            start = max(0, first_pos - 70)
+            end = min(len(text), first_pos + 140)
+            snippet = (
+                ("..." if start > 0 else "")
+                + " ".join(text[start:end].split())
+                + ("..." if end < len(text) else "")
+            )
+            matches.append(
+                {
+                    "page_number": idx + 1,
+                    "match_count": max(1, count),
+                    "source_type": "TEXT",
+                    "snippet": snippet,
+                }
+            )
+
+    if not any_text:
+        return {
+            "file_path": str(abs_path),
+            "searchable_available": False,
+            "total_occurrences": 0,
+            "matches": [],
+            "notice": "PDF langsung ini belum memiliki layer teks (kemungkinan hasil pindai). Tambahkan folder ke perpustakaan untuk menjalankan OCR lokal.",
+        }
+
+    return {
+        "file_path": str(abs_path),
+        "searchable_available": True,
+        "total_occurrences": total_occurrences,
+        "matches": matches,
+        "notice": None,
+    }
+
+
+def get_direct_epub_metadata_and_toc(file_path: str) -> dict[str, Any]:
+    abs_path = _validate_direct_file_path(file_path, ".epub")
+    try:
+        with zipfile.ZipFile(abs_path, "r") as zf:
+            pkg = _parse_epub_package(zf)
+            cover_data_url: str | None = None
+            cover_href = pkg.get("cover_href")
+            if cover_href and cover_href in pkg["valid_members"]:
+                ext = posixpath.splitext(cover_href)[1].lower()
+                mime = ALLOWED_EPUB_IMAGE_EXTS.get(ext)
+                if mime:
+                    raw_cover = zf.read(cover_href)
+                    if len(raw_cover) <= MAX_EPUB_COVER_BYTES:
+                        if ext == ".svg":
+                            raw_cover = _sanitize_svg_bytes(raw_cover)
+                        cover_data_url = (
+                            f"data:{mime};base64,{base64.b64encode(raw_cover).decode('ascii')}"
+                        )
+    except PermissionError as exc:
+        return {
+            "file_path": str(abs_path),
+            "file_name": abs_path.name,
+            "title": abs_path.stem,
+            "author": "Tidak Diketahui",
+            "file_exists_on_disk": True,
+            "error": str(exc),
+            "cover_data_url": None,
+            "chapters": [],
+            "toc": [],
+        }
+    except (zipfile.BadZipFile, ET.ParseError, ValueError) as exc:
+        return {
+            "file_path": str(abs_path),
+            "file_name": abs_path.name,
+            "title": abs_path.stem,
+            "author": "Tidak Diketahui",
+            "file_exists_on_disk": True,
+            "error": f"Berkas EPUB rusak atau struktur tidak valid: {exc}",
+            "cover_data_url": None,
+            "chapters": [],
+            "toc": [],
+        }
+
+    toc_label_by_sec: dict[str, str] = {}
+    for entry in pkg["toc"]:
+        sec = entry["section_identifier"]
+        if sec not in toc_label_by_sec:
+            toc_label_by_sec[sec] = entry["label"]
+
+    chapters_out: list[dict[str, Any]] = []
+    chapter_id_by_sec: dict[str, int] = {}
+    for sp in pkg["spine"]:
+        idx = int(sp["spine_index"])
+        sec = str(sp["section_identifier"])
+        label = toc_label_by_sec.get(sec) or f"Bagian {idx}"
+        chapter_id_by_sec[sec] = idx
+        chapters_out.append(
+            {
+                "id": idx,
+                "title": label,
+                "subchapter_title": None,
+                "section_order": idx,
+                "section_identifier": sec,
+                "spine_index": idx,
+            }
+        )
+
+    toc_out: list[dict[str, Any]] = []
+    for entry in pkg["toc"]:
+        sec = entry["section_identifier"]
+        toc_out.append(
+            {
+                "label": entry["label"],
+                "section_identifier": sec,
+                "anchor_id": entry.get("anchor_id"),
+                "depth": int(entry.get("depth") or 0),
+                "chapter_id": chapter_id_by_sec.get(sec),
+            }
+        )
+
+    return {
+        "file_path": str(abs_path),
+        "file_name": abs_path.name,
+        "title": pkg.get("title") or abs_path.stem,
+        "author": pkg.get("author") or "Tidak Diketahui",
+        "file_exists_on_disk": True,
+        "error": None,
+        "cover_data_url": cover_data_url,
+        "chapters": chapters_out,
+        "toc": toc_out,
+    }
+
+
+def get_direct_epub_chapter_content(
+    file_path: str,
+    chapter_id: int | None = None,
+    section_identifier: str | None = None,
+) -> dict[str, Any]:
+    abs_path = _validate_direct_file_path(file_path, ".epub")
+    with zipfile.ZipFile(abs_path, "r") as zf:
+        pkg = _parse_epub_package(zf)
+        names = pkg["valid_members"]
+        opf_dir = str(pkg.get("opf_dir") or "")
+        spine = pkg["spine"]
+        if not spine:
+            raise ValueError("EPUB tidak memiliki konten bacaan pada spine.")
+
+        toc_label_by_sec: dict[str, str] = {}
+        for entry in pkg["toc"]:
+            sec = entry["section_identifier"]
+            if sec not in toc_label_by_sec:
+                toc_label_by_sec[sec] = entry["label"]
+
+        chosen = None
+        if section_identifier:
+            norm_sec = _safe_zip_member_path(section_identifier) or section_identifier
+            chosen = next((sp for sp in spine if sp["section_identifier"] == norm_sec), None)
+            if chosen is None and opf_dir:
+                alt = _safe_zip_member_path(section_identifier, opf_dir)
+                chosen = next((sp for sp in spine if sp["section_identifier"] == alt), None)
+        if chosen is None and chapter_id is not None:
+            chosen = next((sp for sp in spine if int(sp["spine_index"]) == int(chapter_id)), None)
+        if chosen is None:
+            chosen = spine[0]
+
+        safe_sec = _safe_zip_member_path(str(chosen["section_identifier"]))
+        if (not safe_sec or safe_sec not in names) and opf_dir:
+            alt_sec = _safe_zip_member_path(str(chosen["section_identifier"]), opf_dir)
+            if alt_sec and alt_sec in names:
+                safe_sec = alt_sec
+        if not safe_sec or safe_sec not in names:
+            raise FileNotFoundError(f"Bagian EPUB tidak ditemukan di dalam arsip: {chosen['section_identifier']}")
+
+        raw_html = zf.read(safe_sec).decode("utf-8", errors="replace")
+        sanitized_html, plain_text, anchors = sanitize_epub_html_fragment(raw_html, safe_sec, names)
+
+    spine_idx = int(chosen["spine_index"])
+    return {
+        "file_path": str(abs_path),
+        "chapter_id": spine_idx,
+        "title": toc_label_by_sec.get(chosen["section_identifier"]) or f"Bagian {spine_idx}",
+        "subchapter_title": None,
+        "section_order": spine_idx,
+        "section_identifier": safe_sec,
+        "spine_index": spine_idx,
+        "cfi_base": f"epubcfi(/6/{spine_idx * 2}!/4)",
+        "anchors": anchors,
+        "html_content": sanitized_html,
+        "plain_text": plain_text,
+    }
+
+
+def get_direct_epub_resource(file_path: str, resource_path: str) -> dict[str, Any]:
+    abs_path = _validate_direct_file_path(file_path, ".epub")
+    safe_member = _safe_zip_member_path(resource_path)
+    if not safe_member:
+        raise ValueError("Akses resource EPUB ditolak: jalur tidak valid.")
+    ext = posixpath.splitext(safe_member)[1].lower()
+    mime = ALLOWED_EPUB_IMAGE_EXTS.get(ext) or mimetypes.guess_type(safe_member)[0]
+    if ext not in ALLOWED_EPUB_IMAGE_EXTS or not mime:
+        raise ValueError(f"Tipe resource EPUB tidak diizinkan: {ext or safe_member}")
+
+    with zipfile.ZipFile(abs_path, "r") as zf:
+        if safe_member not in set(zf.namelist()):
+            raise FileNotFoundError(f"Resource gambar EPUB tidak ditemukan: {safe_member}")
+        info = zf.getinfo(safe_member)
+        if info.file_size > MAX_EPUB_RESOURCE_BYTES:
+            raise ValueError("Ukuran gambar EPUB melebihi batas aman 10 MB.")
+        raw_bytes = zf.read(safe_member)
+        if ext == ".svg":
+            raw_bytes = _sanitize_svg_bytes(raw_bytes)
+    return {
+        "resource_path": safe_member,
+        "mime_type": mime,
+        "data_base64": base64.b64encode(raw_bytes).decode("ascii"),
+    }
+
+
+def search_direct_epub_text(file_path: str, query: str) -> dict[str, Any]:
+    abs_path = _validate_direct_file_path(file_path, ".epub")
+    parsed = parse_search_query(query)
+    terms = parsed["all_terms"]
+    if not terms:
+        return {"file_path": str(abs_path), "total_occurrences": 0, "matches": []}
+
+    phrases_low = [p.lower() for p in parsed["phrases"]]
+    words_low = [w.lower() for w in parsed["words"]]
+    all_low = [t.lower() for t in terms]
+    matches: list[dict[str, Any]] = []
+    total_occurrences = 0
+
+    with zipfile.ZipFile(abs_path, "r") as zf:
+        pkg = _parse_epub_package(zf)
+        names = pkg["valid_members"]
+        toc_label_by_sec = {
+            entry["section_identifier"]: entry["label"] for entry in pkg["toc"]
+        }
+        for sp in pkg["spine"]:
+            sec = sp["section_identifier"]
+            if sec not in names:
+                continue
+            raw_html = zf.read(sec).decode("utf-8", errors="replace")
+            _, plain_text, _ = sanitize_epub_html_fragment(raw_html, sec, names)
+            title = toc_label_by_sec.get(sec) or f"Bagian {sp['spine_index']}"
+            combined = f"{title}\n{plain_text}".strip()
+            low = combined.lower()
+            if not (all(p in low for p in phrases_low) and all(w in low for w in words_low)):
+                continue
+            count = sum(low.count(t) for t in all_low)
+            total_occurrences += max(1, count)
+            first_pos = len(low)
+            for t in all_low:
+                pos = low.find(t)
+                if pos != -1 and pos < first_pos:
+                    first_pos = pos
+            start = max(0, first_pos - 70)
+            end = min(len(combined), first_pos + 140)
+            snippet = (
+                ("..." if start > 0 else "")
+                + " ".join(combined[start:end].split())
+                + ("..." if end < len(combined) else "")
+            )
+            matches.append(
+                {
+                    "chapter_id": int(sp["spine_index"]),
+                    "title": title,
+                    "subchapter_title": None,
+                    "section_identifier": sec,
+                    "match_count": max(1, count),
+                    "snippet": snippet,
+                }
+            )
+
+    return {
+        "file_path": str(abs_path),
+        "total_occurrences": total_occurrences,
+        "matches": matches,
+    }
+

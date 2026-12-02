@@ -21,6 +21,7 @@ export interface ActiveLocationSnapshot {
 interface ReaderNotesBookmarksDrawerProps {
   open: boolean;
   initialTab: 'bookmarks' | 'notes';
+  prefillNoteQuote?: { text: string; key: number } | null;
   document: LibraryDocument;
   activeLocation: ActiveLocationSnapshot;
   bookmarks: BookmarkItem[];
@@ -37,6 +38,7 @@ interface ReaderNotesBookmarksDrawerProps {
 export function ReaderNotesBookmarksDrawer({
   open,
   initialTab,
+  prefillNoteQuote,
   document: doc,
   activeLocation,
   bookmarks,
@@ -61,6 +63,13 @@ export function ReaderNotesBookmarksDrawer({
     setTab(initialTab);
   }, [initialTab]);
 
+  useEffect(() => {
+    if (prefillNoteQuote?.text) {
+      setTab('notes');
+      setNoteQuote(prefillNoteQuote.text);
+    }
+  }, [prefillNoteQuote]);
+
   const docBookmarks = useMemo(
     () => bookmarks.filter((b) => b.documentId === doc.id),
     [bookmarks, doc.id],
@@ -71,6 +80,8 @@ export function ReaderNotesBookmarksDrawer({
   );
 
   if (!open) return null;
+
+  const isDirectUnindexed = Boolean(doc.isDirectFile);
 
   const locationSummary =
     doc.format === 'PDF'
@@ -167,7 +178,14 @@ export function ReaderNotesBookmarksDrawer({
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        {tab === 'bookmarks' ? (
+        {isDirectUnindexed ? (
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
+            <strong>File Dibuka Langsung:</strong> Dokumen ini dibuka langsung dari lokasi path asli
+            tanpa dipindai ke database perpustakaan. Pindai foldernya melalui tombol{' '}
+            <strong>Tambahkan Folder</strong> jika Anda ingin menyimpan bookmark dan catatan secara
+            permanen.
+          </div>
+        ) : tab === 'bookmarks' ? (
           <>
             <form onSubmit={handleCreateBookmark} className="space-y-2">
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">

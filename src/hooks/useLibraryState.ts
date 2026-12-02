@@ -8,6 +8,11 @@ import {
   DEMO_HISTORY,
   DEMO_NOTES,
 } from '../data/demoLibrary';
+import {
+  consumePendingDesktopExternalFile,
+  ExternalReaderFileDescriptor,
+  onDesktopOpenExternalFile,
+} from '../services/desktopBridge';
 import { isDocumentIndexed } from '../services/formatters';
 import {
   BackendLibraryStatistics,
@@ -173,12 +178,18 @@ const DEMO_OCR_CAPABILITIES: OcrCapabilities = {
   missing_languages: ['ind', 'eng'],
   ready: false,
   notice:
-    'Mode Pratinjau Browser (DATA DEMO): Deteksi biner Tesseract OCR lokal dan paket bahasa ind/eng dijalankan otomatis saat aplikasi dibuka di Windows Desktop.',
+    'Mode Pratinjau Browser (DATA DEMO): Komponen Tesseract OCR (v5.5.0) dan bahasa Indonesia + Inggris (tessdata_fast) sudah dibundel di dalam installer Windows Desktop tanpa perlu instalasi terpisah.',
   install_instructions: [
-    '1. Unduh installer offline Tesseract OCR untuk Windows (UB-Mannheim Tesseract 5.x) saat perangkat terhubung internet, lalu jalankan instalasi lokal.',
-    '2. Saat instalasi, centang komponen bahasa Indonesian (ind) dan English (eng) pada Additional language data.',
-    '3. Pastikan folder instalasi (misalnya C:\\Program Files\\Tesseract-OCR) tersedia secara lokal tanpa layanan cloud.',
+    'Pada aplikasi Windows Desktop terinstal, komponen resources/ocr/tesseract.exe dan tessdata (ind, eng, osd) terdeteksi otomatis saat aplikasi dijalankan.',
   ],
+  tesseract_version: null,
+  tessdata_dir: null,
+  dll_dir: null,
+  has_osd: false,
+  bundled: false,
+  source: 'demo',
+  executable_ok: false,
+  error_details: [],
 };
 
 function escapeCsvCell(value: unknown): string {
@@ -207,8 +218,16 @@ export function useLibraryState() {
           has_eng: false,
           missing_languages: [],
           ready: false,
-          notice: 'Memeriksa ketersediaan Tesseract OCR lokal...',
+          notice: 'Memeriksa komponen Tesseract OCR terbundel...',
           install_instructions: [],
+          tesseract_version: null,
+          tessdata_dir: null,
+          dll_dir: null,
+          has_osd: false,
+          bundled: false,
+          source: 'checking',
+          executable_ok: false,
+          error_details: [],
         }
       : DEMO_OCR_CAPABILITIES,
   );
@@ -235,6 +254,7 @@ export function useLibraryState() {
   const [settings, setSettingsState] = useState<AppSettings>(() =>
     loadJson(STORAGE_KEYS.settings, DEFAULT_SETTINGS),
   );
+  const [directReaderDoc, setDirectReaderDoc] = useState<LibraryDocument | null>(null);
   const historySyncTimerRef = useRef<number | null>(null);
 
   const [indexingProgress, setIndexingProgress] = useState<IndexingProgressSnapshot>(() =>
@@ -357,6 +377,53 @@ export function useLibraryState() {
       void refreshDesktopLibrary();
     }
   }, [isDesktopMode, refreshDesktopLibrary]);
+
+  const toDirectDesktopDoc = useCallback((desc: ExternalReaderFileDescriptor): LibraryDocument => {
+    const folderPath = desc.filePath.replace(/[\\/][^\\/]+$/, '') || 'Berkas Langsung';
+    return {
+      id: `direct:${desc.filePath}`,
+      folderId: 'direct-file',
+      folderPath,
+      title: desc.fileName.replace(/\.(pdf|epub)$/i, ''),
+      author: 'Berkas Langsung dari Disk',
+      format: desc.format,
+      fileName: desc.fileName,
+      relativePath: desc.fileName,
+      absolutePath: desc.filePath,
+      fileHash: '',
+      fileSizeBytes: desc.sizeBytes,
+      totalPages: desc.format === 'PDF' ? 1 : 0,
+      extractedPages: 0,
+      ocrPages: 0,
+      totalSections: 0,
+      indexingStatus: 'TEXT_AVAILABLE',
+      ocrStatus: 'NOT_NEEDED',
+      indexingMessage: `Dibuka langsung dari path asli: ${desc.filePath}`,
+      indexedAt: null,
+      modifiedAt: new Date().toISOString(),
+      isDemo: false,
+      isDirectFile: true,
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktopMode) return;
+    let active = true;
+    void consumePendingDesktopExternalFile().then((desc) => {
+      if (active && desc) {
+        setDirectReaderDoc(toDirectDesktopDoc(desc));
+      }
+    });
+    const unsubscribe = onDesktopOpenExternalFile((desc) => {
+      if (active && desc) {
+        setDirectReaderDoc(toDirectDesktopDoc(desc));
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isDesktopMode, toDirectDesktopDoc]);
 
   // Poll desktop Python backend progress while indexing or OCR is active
   useEffect(() => {
@@ -810,9 +877,15 @@ export function useLibraryState() {
     logActivity('import', `Mengekspor ${targetDocs.length} daftar dokumen belum terindeks ke CSV.`);
   };
 
+  const isDirectDocId = (docId?: string) =>
+    Boolean(docId && (docId.startsWith('direct:') || docId.startsWith('local-direct:')));
+
   const loadDocumentDetailsForReader = async (
     docId: string,
   ): Promise<LibraryDocument | null> => {
+    if (isDirectDocId(docId)) {
+      return directReaderDoc && directReaderDoc.id === docId ? directReaderDoc : null;
+    }
     const localDoc = documents.find((d) => d.id === docId) ?? null;
     if (!isDesktopMode) return localDoc;
     try {
@@ -827,6 +900,7 @@ export function useLibraryState() {
 
   const addBookmark = useCallback(
     async (bookmark: Omit<BookmarkItem, 'id' | 'createdAt'>) => {
+      if (isDirectDocId(bookmark.documentId)) return;
       if (isDesktopMode) {
         try {
           const saved = await libraryBackendService.addBookmark(bookmark);
@@ -865,6 +939,7 @@ export function useLibraryState() {
 
   const addNote = useCallback(
     async (note: Omit<NoteItem, 'id' | 'createdAt'>) => {
+      if (isDirectDocId(note.documentId)) return;
       if (isDesktopMode) {
         try {
           const saved = await libraryBackendService.addNote(note);
@@ -947,6 +1022,10 @@ export function useLibraryState() {
         progressPercent?: number;
       },
     ) => {
+      if (doc.isDirectFile || isDirectDocId(doc.id)) {
+        return;
+      }
+
       let progressPercent = details.progressPercent ?? 0;
       if (!progressPercent) {
         if (doc.format === 'PDF' && doc.totalPages > 0 && details.pageNumber) {
@@ -1027,6 +1106,14 @@ export function useLibraryState() {
 
   const getReaderSettingsForDocument = useCallback(
     async (documentId: string): Promise<ReaderSettingsScopePayload> => {
+      if (isDirectDocId(documentId)) {
+        return {
+          global: globalReaderConfig,
+          documentOverride: null,
+          hasOverride: false,
+          effective: globalReaderConfig,
+        };
+      }
       if (isDesktopMode) {
         return libraryBackendService.getReaderSettings(documentId);
       }
@@ -1066,13 +1153,13 @@ export function useLibraryState() {
           pdfZoomPercent: config.pdfZoomPercent,
         }));
       }
-      if (isDesktopMode) {
+      if (isDesktopMode && (!documentId || !isDirectDocId(documentId))) {
         return libraryBackendService.saveReaderSettings(
           config,
           scope === 'document' ? documentId : undefined,
         );
       }
-      if (scope === 'document' && documentId) {
+      if (scope === 'document' && documentId && !isDirectDocId(documentId)) {
         const overrides = loadJson<Record<string, ReaderSettingsConfig>>(
           STORAGE_KEYS.docReaderSettings,
           {},
@@ -1102,6 +1189,14 @@ export function useLibraryState() {
 
   const resetDocumentReaderSettings = useCallback(
     async (documentId: string): Promise<ReaderSettingsScopePayload> => {
+      if (isDirectDocId(documentId)) {
+        return {
+          global: globalReaderConfig,
+          documentOverride: null,
+          hasOverride: false,
+          effective: globalReaderConfig,
+        };
+      }
       if (isDesktopMode) {
         return libraryBackendService.resetDocumentReaderSettings(documentId);
       }
@@ -1387,6 +1482,154 @@ export function useLibraryState() {
     return newDocs.length;
   };
 
+  const openDirectLocalFile = useCallback(
+    async (files?: FileList): Promise<LibraryDocument | null> => {
+      if (isDesktopMode) {
+        try {
+          const picked = await libraryBackendService.openReaderFileDialog();
+          if (!picked) return null;
+          const docObj = toDirectDesktopDoc(picked);
+          setDirectReaderDoc(docObj);
+          logActivity('index', `Membuka berkas langsung di Reader: ${picked.filePath}`);
+          return docObj;
+        } catch (err) {
+          setBackendError(err instanceof Error ? err.message : String(err));
+          return null;
+        }
+      }
+
+      const file = files?.[0];
+      if (!file) return null;
+      const lower = file.name.toLowerCase();
+      if (!lower.endsWith('.pdf') && !lower.endsWith('.epub')) return null;
+      const format = lower.endsWith('.pdf') ? 'PDF' : 'EPUB';
+      const docObj: LibraryDocument = {
+        id: `local-direct:${Date.now()}-${file.name}`,
+        folderId: 'local-direct',
+        folderPath: 'Berkas Lokal',
+        title: file.name.replace(/\.(pdf|epub)$/i, ''),
+        author: 'Berkas Lokal',
+        format,
+        fileName: file.name,
+        relativePath: file.name,
+        absolutePath: file.name,
+        fileHash: '',
+        fileSizeBytes: file.size,
+        totalPages: format === 'PDF' ? 1 : 0,
+        extractedPages: 0,
+        ocrPages: 0,
+        totalSections: 0,
+        indexingStatus: 'TEXT_AVAILABLE',
+        ocrStatus: 'NOT_NEEDED',
+        indexingMessage: `Berkas lokal dibuka langsung: ${file.name}`,
+        indexedAt: null,
+        modifiedAt: new Date(file.lastModified || Date.now()).toISOString(),
+        isDemo: false,
+        isDirectFile: true,
+        sourceFile: file,
+      };
+      setDirectReaderDoc(docObj);
+      logActivity('index', `Membuka berkas lokal langsung di Reader: ${file.name}`);
+      return docObj;
+    },
+    [isDesktopMode, toDirectDesktopDoc],
+  );
+
+  const openWithDefaultReader = useCallback(
+    async (
+      doc: LibraryDocument,
+      resolvedPath?: string | null,
+    ): Promise<{ ok: boolean; message: string }> => {
+      if (!isDesktopMode) {
+        return {
+          ok: false,
+          message:
+            'Membuka path asli di aplikasi OS eksternal (seperti Adobe Acrobat Reader) memerlukan mode Desktop Windows Electron.',
+        };
+      }
+      try {
+        const res = await libraryBackendService.openWithDefaultReader(
+          doc.isDirectFile || isDirectDocId(doc.id)
+            ? { filePath: resolvedPath || doc.absolutePath || undefined }
+            : { documentId: doc.id },
+        );
+        if (!res?.ok) {
+          return { ok: false, message: 'Gagal membuka berkas pada aplikasi reader sistem.' };
+        }
+        return {
+          ok: true,
+          message: `Membuka file asli dengan reader bawaan sistem: ${res.filePath}`,
+        };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    [isDesktopMode],
+  );
+
+  const openWithSystemPicker = useCallback(
+    async (
+      doc: LibraryDocument,
+      resolvedPath?: string | null,
+    ): Promise<{ ok: boolean; message: string }> => {
+      if (!isDesktopMode) {
+        return {
+          ok: false,
+          message:
+            'Dialog pilihan aplikasi sistem (Open With...) memerlukan mode Desktop Windows Electron.',
+        };
+      }
+      try {
+        const res = await libraryBackendService.openWithSystemPicker(
+          doc.isDirectFile || isDirectDocId(doc.id)
+            ? { filePath: resolvedPath || doc.absolutePath || undefined }
+            : { documentId: doc.id },
+        );
+        if (!res?.ok) {
+          return { ok: false, message: 'Gagal membuka dialog pilihan aplikasi.' };
+        }
+        return {
+          ok: true,
+          message: `Menampilkan dialog "Open With" sistem untuk: ${res.filePath}`,
+        };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    [isDesktopMode],
+  );
+
+  const revealDocumentInFolder = useCallback(
+    async (
+      doc: LibraryDocument,
+      resolvedPath?: string | null,
+    ): Promise<{ ok: boolean; message: string }> => {
+      if (!isDesktopMode) {
+        return {
+          ok: false,
+          message: 'Menampilkan berkas di Windows Explorer memerlukan mode Desktop Electron.',
+        };
+      }
+      try {
+        const res = await libraryBackendService.revealInFolder(
+          doc.isDirectFile || isDirectDocId(doc.id)
+            ? { filePath: resolvedPath || doc.absolutePath || undefined }
+            : { documentId: doc.id },
+        );
+        if (!res?.ok) {
+          return { ok: false, message: 'Gagal menampilkan berkas di folder Explorer.' };
+        }
+        return {
+          ok: true,
+          message: `Menampilkan berkas asli di Explorer: ${res.filePath}`,
+        };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    [isDesktopMode],
+  );
+
   const selectExportDestination = async (format: ExportFormat): Promise<string | null> => {
     if (!isDesktopMode) return null;
     if (format === 'zip') {
@@ -1471,11 +1714,21 @@ export function useLibraryState() {
     }
   };
 
+  const refreshOcrCapabilities = async (): Promise<OcrCapabilities> => {
+    if (!isDesktopMode) {
+      return ocrCapabilities;
+    }
+    const cap = await libraryBackendService.getOcrCapabilities();
+    setOcrCapabilities(cap);
+    return cap;
+  };
+
   return {
     isDesktopMode,
     runtimeInfo,
     desktopStats,
     ocrCapabilities,
+    refreshOcrCapabilities,
     validationReport,
     backendError,
     clearBackendError: () => setBackendError(null),
@@ -1530,6 +1783,12 @@ export function useLibraryState() {
     saveReaderSettingsScope,
     resetDocumentReaderSettings,
     registerLocalPreviewFiles,
+    directReaderDoc,
+    setDirectReaderDoc,
+    openDirectLocalFile,
+    openWithDefaultReader,
+    openWithSystemPicker,
+    revealDocumentInFolder,
     logActivity,
   };
 }

@@ -33,9 +33,14 @@ import {
   ValidationReport,
 } from '../types/library';
 import {
+  ExternalReaderFileDescriptor,
   getDesktopRuntimeInfo,
   invokeDesktopBackend,
   isElectronDesktop,
+  openDesktopReaderFileDialog,
+  openDesktopWithDefaultReader,
+  openDesktopWithSystemPicker,
+  revealDesktopInFolder,
   selectDesktopDocumentFile,
   selectDesktopExportZipPath,
   selectDesktopFolder,
@@ -865,6 +870,7 @@ export const libraryBackendService = {
       document_id: number;
       title: string;
       relative_path: string;
+      absolute_path?: string | null;
       file_size: number;
       total_pages: number;
       extracted_pages: number;
@@ -879,6 +885,7 @@ export const libraryBackendService = {
       documentId: String(raw.document_id),
       title: raw.title,
       relativePath: raw.relative_path,
+      absolutePath: raw.absolute_path ?? null,
       fileSize: raw.file_size,
       totalPages: raw.total_pages,
       extractedPages: raw.extracted_pages,
@@ -971,6 +978,8 @@ export const libraryBackendService = {
       document_id: number;
       title: string;
       author: string;
+      relative_path?: string;
+      absolute_path?: string | null;
       file_exists_on_disk: boolean;
       error: string | null;
       cover_data_url: string | null;
@@ -994,6 +1003,8 @@ export const libraryBackendService = {
       documentId: String(raw.document_id),
       title: raw.title,
       author: raw.author,
+      relativePath: raw.relative_path,
+      absolutePath: raw.absolute_path ?? null,
       fileExistsOnDisk: raw.file_exists_on_disk,
       error: raw.error,
       coverDataUrl: raw.cover_data_url,
@@ -1598,6 +1609,285 @@ export const libraryBackendService = {
         matchedFields: item.matched_fields,
         matchedTerms: item.matched_terms,
         totalDocMatches: item.total_doc_matches,
+      })),
+    };
+  },
+
+  // ---------------- Direct Real-Path Reader & System Open Actions ----------------
+
+  openReaderFileDialog: async (): Promise<ExternalReaderFileDescriptor | null> => {
+    if (!isElectronDesktop()) {
+      throw new Error('Dialog buka file path asli hanya tersedia pada aplikasi desktop Electron.');
+    }
+    return openDesktopReaderFileDialog();
+  },
+
+  resolveDocumentRealPath: async (
+    documentId: string,
+  ): Promise<{
+    documentId: string;
+    absolutePath: string | null;
+    relativePath: string;
+    fileExistsOnDisk: boolean;
+    error: string | null;
+  }> => {
+    const raw = await callBackend<{
+      document_id: number;
+      absolute_path: string | null;
+      relative_path: string;
+      file_exists_on_disk: boolean;
+      error: string | null;
+    }>('resolve_document_real_path', { document_id: Number(documentId) });
+    return {
+      documentId: String(raw.document_id),
+      absolutePath: raw.absolute_path ?? null,
+      relativePath: raw.relative_path,
+      fileExistsOnDisk: raw.file_exists_on_disk,
+      error: raw.error,
+    };
+  },
+
+  openWithDefaultReader: async (params: {
+    documentId?: string;
+    filePath?: string;
+  }): Promise<{ ok: boolean; filePath: string } | null> => {
+    if (!isElectronDesktop()) return null;
+    return openDesktopWithDefaultReader({
+      ...(params.documentId && !params.filePath ? { documentId: Number(params.documentId) } : {}),
+      ...(params.filePath ? { filePath: params.filePath } : {}),
+    });
+  },
+
+  openWithSystemPicker: async (params: {
+    documentId?: string;
+    filePath?: string;
+  }): Promise<{ ok: boolean; filePath: string } | null> => {
+    if (!isElectronDesktop()) return null;
+    return openDesktopWithSystemPicker({
+      ...(params.documentId && !params.filePath ? { documentId: Number(params.documentId) } : {}),
+      ...(params.filePath ? { filePath: params.filePath } : {}),
+    });
+  },
+
+  revealInFolder: async (params: {
+    documentId?: string;
+    filePath?: string;
+  }): Promise<{ ok: boolean; filePath: string } | null> => {
+    if (!isElectronDesktop()) return null;
+    return revealDesktopInFolder({
+      ...(params.documentId && !params.filePath ? { documentId: Number(params.documentId) } : {}),
+      ...(params.filePath ? { filePath: params.filePath } : {}),
+    });
+  },
+
+  getDirectPdfFileInfo: async (filePath: string): Promise<PdfFileInfo> => {
+    const raw = await callBackend<{
+      file_path: string;
+      file_name: string;
+      title: string;
+      author: string;
+      file_size: number;
+      total_pages: number;
+      file_exists_on_disk: boolean;
+      error: string | null;
+    }>('get_direct_pdf_file_info', { file_path: filePath });
+    return {
+      documentId: `direct:${raw.file_path}`,
+      title: raw.title,
+      relativePath: raw.file_name,
+      absolutePath: raw.file_path,
+      fileSize: raw.file_size,
+      totalPages: raw.total_pages,
+      extractedPages: raw.total_pages,
+      ocrPages: 0,
+      indexingStatus: 'TEXT_AVAILABLE',
+      ocrStatus: 'NOT_NEEDED',
+      fileExistsOnDisk: raw.file_exists_on_disk,
+      hasSearchableText: true,
+      error: raw.error,
+    };
+  },
+
+  readDirectPdfByteRange: async (
+    filePath: string,
+    offset: number,
+    length: number,
+  ): Promise<{ bytesRead: number; fileSize: number; bytes: Uint8Array }> => {
+    const raw = await callBackend<{
+      bytes_read: number;
+      file_size: number;
+      data_base64: string;
+    }>('read_direct_pdf_byte_range', { file_path: filePath, offset, length });
+    const binary = raw.data_base64 ? atob(raw.data_base64) : '';
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return {
+      bytesRead: raw.bytes_read,
+      fileSize: raw.file_size,
+      bytes,
+    };
+  },
+
+  searchDirectPdfText: async (filePath: string, query: string): Promise<PdfInDocSearchResult> => {
+    const raw = await callBackend<{
+      file_path: string;
+      searchable_available: boolean;
+      total_occurrences: number;
+      matches: Array<{
+        page_number: number;
+        match_count: number;
+        source_type: 'TEXT' | 'OCR';
+        snippet: string;
+      }>;
+      notice: string | null;
+    }>('search_direct_pdf_text', { file_path: filePath, query });
+    return {
+      documentId: `direct:${raw.file_path}`,
+      searchableAvailable: raw.searchable_available,
+      totalOccurrences: raw.total_occurrences,
+      matches: (raw.matches ?? []).map((m) => ({
+        pageNumber: m.page_number,
+        matchCount: m.match_count,
+        sourceType: m.source_type,
+        snippet: m.snippet,
+      })),
+      notice: raw.notice,
+    };
+  },
+
+  getDirectEpubMetadataAndToc: async (filePath: string): Promise<EpubMetadataResponse> => {
+    const raw = await callBackend<{
+      file_path: string;
+      file_name: string;
+      title: string;
+      author: string;
+      file_exists_on_disk: boolean;
+      error: string | null;
+      cover_data_url: string | null;
+      chapters: Array<{
+        id: number;
+        title: string;
+        subchapter_title?: string | null;
+        section_order: number;
+        section_identifier: string;
+        spine_index?: number;
+      }>;
+      toc: Array<{
+        label: string;
+        section_identifier: string;
+        anchor_id: string | null;
+        depth: number;
+        chapter_id: number | null;
+      }>;
+    }>('get_direct_epub_metadata_and_toc', { file_path: filePath });
+    return {
+      documentId: `direct:${raw.file_path}`,
+      title: raw.title,
+      author: raw.author,
+      relativePath: raw.file_name,
+      absolutePath: raw.file_path,
+      fileExistsOnDisk: raw.file_exists_on_disk,
+      error: raw.error,
+      coverDataUrl: raw.cover_data_url,
+      chapters: (raw.chapters ?? []).map((ch, i) => ({
+        id: String(ch.id),
+        title: ch.title,
+        subchapterTitle: ch.subchapter_title ?? null,
+        sectionOrder: ch.section_order,
+        sectionIdentifier: ch.section_identifier,
+        spineIndex: ch.spine_index ?? i + 1,
+      })),
+      toc: (raw.toc ?? []).map((t) => ({
+        label: t.label,
+        sectionIdentifier: t.section_identifier,
+        anchorId: t.anchor_id,
+        depth: t.depth ?? 0,
+        chapterId: t.chapter_id !== null ? String(t.chapter_id) : null,
+      })),
+    };
+  },
+
+  getDirectEpubChapterContent: async (
+    filePath: string,
+    options: { chapterId?: string; sectionIdentifier?: string } = {},
+  ): Promise<EpubChapterPayload> => {
+    const raw = await callBackend<{
+      file_path: string;
+      chapter_id: number;
+      title: string;
+      subchapter_title?: string | null;
+      section_order: number;
+      section_identifier: string;
+      spine_index: number;
+      cfi_base: string;
+      anchors: string[];
+      html_content: string;
+      plain_text: string;
+    }>('get_direct_epub_chapter_content', {
+      file_path: filePath,
+      ...(options.chapterId ? { chapter_id: Number(options.chapterId) } : {}),
+      ...(options.sectionIdentifier ? { section_identifier: options.sectionIdentifier } : {}),
+    });
+    return {
+      documentId: `direct:${raw.file_path}`,
+      chapterId: String(raw.chapter_id),
+      title: raw.title,
+      subchapterTitle: raw.subchapter_title ?? null,
+      sectionOrder: raw.section_order,
+      sectionIdentifier: raw.section_identifier,
+      spineIndex: raw.spine_index,
+      cfiBase: raw.cfi_base,
+      anchors: raw.anchors ?? [],
+      htmlContent: raw.html_content,
+      plainText: raw.plain_text,
+    };
+  },
+
+  getDirectEpubResourceBlob: async (
+    filePath: string,
+    resourcePath: string,
+  ): Promise<{ mimeType: string; blob: Blob }> => {
+    const raw = await callBackend<{
+      resource_path: string;
+      mime_type: string;
+      data_base64: string;
+    }>('get_direct_epub_resource', { file_path: filePath, resource_path: resourcePath });
+    const binary = raw.data_base64 ? atob(raw.data_base64) : '';
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return {
+      mimeType: raw.mime_type,
+      blob: new Blob([bytes], { type: raw.mime_type }),
+    };
+  },
+
+  searchDirectEpubText: async (filePath: string, query: string): Promise<EpubInDocSearchResult> => {
+    const raw = await callBackend<{
+      file_path: string;
+      total_occurrences: number;
+      matches: Array<{
+        chapter_id: number;
+        title: string;
+        subchapter_title?: string | null;
+        section_identifier: string;
+        match_count: number;
+        snippet: string;
+      }>;
+    }>('search_direct_epub_text', { file_path: filePath, query });
+    return {
+      documentId: `direct:${raw.file_path}`,
+      totalOccurrences: raw.total_occurrences,
+      matches: (raw.matches ?? []).map((m) => ({
+        chapterId: String(m.chapter_id),
+        title: m.title,
+        subchapterTitle: m.subchapter_title ?? null,
+        sectionIdentifier: m.section_identifier,
+        matchCount: m.match_count,
+        snippet: m.snippet,
       })),
     };
   },

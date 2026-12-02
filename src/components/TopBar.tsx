@@ -1,4 +1,4 @@
-import { FolderPlus, Menu, Moon, Search, Sun } from 'lucide-react';
+import { FileUp, FolderPlus, Menu, Moon, Search, Sun } from 'lucide-react';
 import { FormEvent, useRef } from 'react';
 import { NavSection, ThemeMode } from '../types/library';
 
@@ -13,6 +13,7 @@ interface TopBarProps {
   onFilesSelected: (files: FileList) => void;
   isDesktopMode?: boolean;
   onSelectDesktopFolder?: () => void;
+  onOpenDirectFile?: (files?: FileList) => void;
 }
 
 const NAV_TITLES: Record<NavSection, string> = {
@@ -42,8 +43,10 @@ export function TopBar({
   onFilesSelected,
   isDesktopMode = false,
   onSelectDesktopFolder,
+  onOpenDirectFile,
 }: TopBarProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const directFileInputRef = useRef<HTMLInputElement>(null);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -104,6 +107,19 @@ export function TopBar({
           }}
         />
 
+        <input
+          ref={directFileInputRef}
+          type="file"
+          accept=".pdf,.epub"
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0 && onOpenDirectFile) {
+              onOpenDirectFile(e.target.files);
+              e.target.value = '';
+            }
+          }}
+        />
+
         <button
           type="button"
           onClick={onToggleTheme}
@@ -113,6 +129,24 @@ export function TopBar({
         >
           {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>
+
+        {onOpenDirectFile && (
+          <button
+            type="button"
+            onClick={() => {
+              if (isDesktopMode) {
+                onOpenDirectFile();
+              } else {
+                directFileInputRef.current?.click();
+              }
+            }}
+            title="Buka file PDF atau EPUB langsung di Reader"
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium whitespace-nowrap text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <FileUp className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Buka File...</span>
+          </button>
+        )}
 
         <button
           type="button"

@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ExportModal } from './components/ExportModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
@@ -26,6 +26,7 @@ export default function App() {
     runtimeInfo,
     desktopStats,
     ocrCapabilities,
+    refreshOcrCapabilities,
     validationReport,
     backendError,
     clearBackendError,
@@ -80,6 +81,12 @@ export default function App() {
     saveReaderSettingsScope,
     resetDocumentReaderSettings,
     registerLocalPreviewFiles,
+    directReaderDoc,
+    setDirectReaderDoc,
+    openDirectLocalFile,
+    openWithDefaultReader,
+    openWithSystemPicker,
+    revealDocumentInFolder,
     logActivity,
   } = useLibraryState();
 
@@ -95,10 +102,33 @@ export default function App() {
     window.setTimeout(() => setToastMsg(null), 4000);
   };
 
+  useEffect(() => {
+    if (!directReaderDoc) return;
+    setReaderTarget({
+      documentId: directReaderDoc.id,
+      pageNumber: directReaderDoc.format === 'PDF' ? 1 : undefined,
+      skipResumePrompt: true,
+    });
+  }, [directReaderDoc]);
+
   const handleOpenReader = async (target: ReaderTarget) => {
     setReaderTarget(target);
     if (isDesktopMode) {
       await loadDocumentDetailsForReader(target.documentId);
+    }
+  };
+
+  const handleOpenDirectFile = async (files?: FileList) => {
+    const opened = await openDirectLocalFile(files);
+    if (opened) {
+      setReaderTarget({
+        documentId: opened.id,
+        pageNumber: opened.format === 'PDF' ? 1 : undefined,
+        skipResumePrompt: true,
+      });
+      showToast(`Membuka langsung di Reader: ${opened.absolutePath || opened.fileName}`);
+    } else if (files && files.length > 0) {
+      showToast('Pilih berkas dengan format .pdf atau .epub.');
     }
   };
 
@@ -115,7 +145,9 @@ export default function App() {
   };
 
   const activeReaderDoc = readerTarget
-    ? documents.find((d) => d.id === readerTarget.documentId) ?? null
+    ? directReaderDoc && directReaderDoc.id === readerTarget.documentId
+      ? directReaderDoc
+      : documents.find((d) => d.id === readerTarget.documentId) ?? null
     : null;
 
   const counts = {
@@ -156,6 +188,9 @@ export default function App() {
           isDesktopMode={isDesktopMode}
           onSelectDesktopFolder={() => {
             void selectAndScanDesktopFolder();
+          }}
+          onOpenDirectFile={(files) => {
+            void handleOpenDirectFile(files);
           }}
         />
 
@@ -202,6 +237,9 @@ export default function App() {
               onNavigate={setActiveNav}
               onOpenExportModal={() => setExportModalOpen(true)}
               onFilesSelected={handleFilesSelected}
+              onOpenDirectFile={(files) => {
+                void handleOpenDirectFile(files);
+              }}
               lastOpenedDocument={lastOpenedDocument}
               onOpenReader={handleOpenReader}
               onResetDatabase={async () => {
@@ -232,6 +270,21 @@ export default function App() {
                 void clearSearchHistory();
               }}
               onOpenReader={handleOpenReader}
+              onOpenWithDefaultReader={async (doc) => {
+                const res = await openWithDefaultReader(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onOpenWithSystemPicker={async (doc) => {
+                const res = await openWithSystemPicker(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onRevealInFolder={async (doc) => {
+                const res = await revealDocumentInFolder(doc);
+                showToast(res.message);
+                return res;
+              }}
               onRelocateDocument={relocateMissingDocument}
               onNavigate={setActiveNav}
             />
@@ -244,6 +297,21 @@ export default function App() {
               documents={documents}
               isDesktopMode={isDesktopMode}
               onOpenReader={handleOpenReader}
+              onOpenWithDefaultReader={async (doc) => {
+                const res = await openWithDefaultReader(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onOpenWithSystemPicker={async (doc) => {
+                const res = await openWithSystemPicker(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onRevealInFolder={async (doc) => {
+                const res = await revealDocumentInFolder(doc);
+                showToast(res.message);
+                return res;
+              }}
             />
           )}
 
@@ -255,6 +323,21 @@ export default function App() {
               forcedFormat="PDF"
               isDesktopMode={isDesktopMode}
               onOpenReader={handleOpenReader}
+              onOpenWithDefaultReader={async (doc) => {
+                const res = await openWithDefaultReader(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onOpenWithSystemPicker={async (doc) => {
+                const res = await openWithSystemPicker(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onRevealInFolder={async (doc) => {
+                const res = await revealDocumentInFolder(doc);
+                showToast(res.message);
+                return res;
+              }}
             />
           )}
 
@@ -266,6 +349,21 @@ export default function App() {
               forcedFormat="EPUB"
               isDesktopMode={isDesktopMode}
               onOpenReader={handleOpenReader}
+              onOpenWithDefaultReader={async (doc) => {
+                const res = await openWithDefaultReader(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onOpenWithSystemPicker={async (doc) => {
+                const res = await openWithSystemPicker(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onRevealInFolder={async (doc) => {
+                const res = await revealDocumentInFolder(doc);
+                showToast(res.message);
+                return res;
+              }}
             />
           )}
 
@@ -274,6 +372,21 @@ export default function App() {
               folders={folders}
               documents={documents}
               onOpenReader={handleOpenReader}
+              onOpenWithDefaultReader={async (doc) => {
+                const res = await openWithDefaultReader(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onOpenWithSystemPicker={async (doc) => {
+                const res = await openWithSystemPicker(doc);
+                showToast(res.message);
+                return res;
+              }}
+              onRevealInFolder={async (doc) => {
+                const res = await revealDocumentInFolder(doc);
+                showToast(res.message);
+                return res;
+              }}
             />
           )}
 
@@ -353,6 +466,7 @@ export default function App() {
               isDesktopMode={isDesktopMode}
               runtimeInfo={runtimeInfo}
               onOpenExportModal={() => setExportModalOpen(true)}
+              onRefreshOcrCapabilities={refreshOcrCapabilities}
               onRebuildFtsIndex={rebuildFtsIndex}
               onResetDatabase={async () => {
                 const res = await resetDatabase();
@@ -396,7 +510,12 @@ export default function App() {
         bookmarks={bookmarks}
         notes={notes}
         history={history}
-        onClose={() => setReaderTarget(null)}
+        onClose={() => {
+          if (directReaderDoc && readerTarget?.documentId === directReaderDoc.id) {
+            setDirectReaderDoc(null);
+          }
+          setReaderTarget(null);
+        }}
         onAddBookmark={addBookmark}
         onRemoveBookmark={removeBookmark}
         onAddNote={addNote}
@@ -407,6 +526,12 @@ export default function App() {
         saveReaderSettingsScope={saveReaderSettingsScope}
         resetDocumentReaderSettings={resetDocumentReaderSettings}
         onRelocateDocument={relocateMissingDocument}
+        onOpenDirectFile={(files) => {
+          void handleOpenDirectFile(files);
+        }}
+        onOpenWithDefaultReader={openWithDefaultReader}
+        onOpenWithSystemPicker={openWithSystemPicker}
+        onRevealInFolder={revealDocumentInFolder}
       />
     </div>
   );

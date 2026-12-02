@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
@@ -81,6 +81,14 @@ const ALLOWED_ACTIONS = new Set([
   'get_reader_settings',
   'save_reader_settings',
   'reset_document_reader_settings',
+  'resolve_document_real_path',
+  'get_direct_pdf_file_info',
+  'read_direct_pdf_byte_range',
+  'search_direct_pdf_text',
+  'get_direct_epub_metadata_and_toc',
+  'get_direct_epub_chapter_content',
+  'get_direct_epub_resource',
+  'search_direct_epub_text',
 ]);
 
 function isWithinAuthorizedRoot(candidatePath: string): boolean {
@@ -118,6 +126,13 @@ function isAuthorizedSaveTarget(candidatePath: string): boolean {
   }
 }
 
+function resolveResourcesDir(): string {
+  if (process.env.NODE_ENV === 'development') {
+    return path.resolve(__dirname, '../../../resources');
+  }
+  return (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? '';
+}
+
 function getBackendCommand(): { command: string; args: string[] } {
   if (process.env.NODE_ENV === 'development') {
     return {
@@ -125,8 +140,7 @@ function getBackendCommand(): { command: string; args: string[] } {
       args: [path.resolve(__dirname, '../../../backend/main.py')],
     };
   }
-  const resourcesDir =
-    (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? '';
+  const resourcesDir = resolveResourcesDir();
   return {
     command: path.join(resourcesDir, 'backend', 'uol-backend.exe'),
     args: [],
@@ -136,6 +150,9 @@ function getBackendCommand(): { command: string; args: string[] } {
 export function startPythonBackend(dbPath: string): void {
   if (pythonProc) return;
   const { command, args } = getBackendCommand();
+  const resourcesDir = resolveResourcesDir();
+  const ocrDir = path.join(resourcesDir, 'ocr');
+  const tessdataDir = path.join(ocrDir, 'tessdata');
   pythonProc = spawn(command, [...args, '--db', dbPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
     shell: false,
@@ -143,6 +160,10 @@ export function startPythonBackend(dbPath: string): void {
       ...process.env,
       PYTHONIOENCODING: 'utf-8',
       PYTHONUTF8: '1',
+      UOL_RESOURCES_DIR: resourcesDir,
+      UOL_OCR_DIR: ocrDir,
+      UOL_TESSDATA_DIR: tessdataDir,
+      TESSDATA_PREFIX: tessdataDir,
     },
   });
 
@@ -199,6 +220,7 @@ function invokePython(payload: Record<string, unknown>): Promise<unknown> {
     'package_dir',
     'package_path',
     'new_file_path',
+    'file_path',
   ]) {
     const val = payload[pathKey];
     if (val !== undefined && val !== null && val !== '') {
@@ -298,4 +320,133 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
     }
     return invokePython(payload as Record<string, unknown>);
   });
+
+  ipcMain.handle('dialog:openReaderFile', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      title: 'Buka Berkas PDF atau EPUB dengan Reader',
+      filters: [{ name: 'Dokumen PDF & EPUB', extensions: ['pdf', 'epub'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return authorizeExternalReaderFile(result.filePaths[0]);
+  });
+
+  ipcMain.handle('shell:openWithDefaultReader', async (_event, params: unknown) => {
+    const realPath = await resolveTargetRealPath(params);
+    const errMsg = await shell.openPath(realPath);
+    if (errMsg) {
+      throw new Error(`Gagal membuka berkas dengan aplikasi pembaca bawaan sistem: ${errMsg}`);
+    }
+    return { ok: true, filePath: realPath };
+  });
+
+  ipcMain.handle('shell:openWithSystemPicker', async (_event, params: unknown) => {
+    const realPath = await resolveTargetRealPath(params);
+    if (process.platform === 'win32') {
+      const child = spawn('rundll32.exe', ['shell32.dll,OpenAs_RunDLL', realPath], {
+        shell: false,
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      return { ok: true, filePath: realPath };
+    }
+    const errMsg = await shell.openPath(realPath);
+    if (errMsg) {
+      throw new Error(`Gagal membuka pemilih aplikasi pembaca: ${errMsg}`);
+    }
+    return { ok: true, filePath: realPath };
+  });
+
+  ipcMain.handle('shell:revealInFolder', async (_event, params: unknown) => {
+    const realPath = await resolveTargetRealPath(params);
+    shell.showItemInFolder(realPath);
+    return { ok: true, filePath: realPath };
+  });
+}
+
+export interface ExternalReaderFileDescriptor {
+  filePath: string;
+  fileName: string;
+  format: 'PDF' | 'EPUB';
+  sizeBytes: number;
+}
+
+export function authorizeExternalReaderFile(candidatePath: string): ExternalReaderFileDescriptor | null {
+  try {
+    const absCandidate = path.resolve(candidatePath);
+    if (fs.lstatSync(absCandidate).isSymbolicLink()) {
+      return null;
+    }
+    const resolved = fs.realpathSync(absCandidate);
+    const stat = fs.lstatSync(resolved);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return null;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    if (ext !== '.pdf' && ext !== '.epub') {
+      return null;
+    }
+    authorizedFiles.add(resolved);
+    return {
+      filePath: resolved,
+      fileName: path.basename(resolved),
+      format: ext === '.pdf' ? 'PDF' : 'EPUB',
+      sizeBytes: stat.size,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveTargetRealPath(params: unknown): Promise<string> {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new Error('Parameter lokasi dokumen tidak valid.');
+  }
+  const rec = params as { documentId?: unknown; filePath?: unknown };
+
+  if (typeof rec.filePath === 'string' && rec.filePath.trim()) {
+    const candidate = rec.filePath.trim();
+    if (!isWithinAuthorizedRoot(candidate)) {
+      throw new Error('Akses berkas ditolak: pilih berkas terlebih dahulu melalui dialog sistem.');
+    }
+    const resolved = fs.realpathSync(path.resolve(candidate));
+    const ext = path.extname(resolved).toLowerCase();
+    if ((ext !== '.pdf' && ext !== '.epub') || !fs.existsSync(resolved)) {
+      throw new Error('Berkas PDF/EPUB asli tidak ditemukan pada lokasi tersebut.');
+    }
+    return resolved;
+  }
+
+  if (rec.documentId !== undefined && rec.documentId !== null) {
+    const docIdNum = Number(rec.documentId);
+    if (!Number.isFinite(docIdNum) || docIdNum <= 0) {
+      throw new Error('ID dokumen tidak valid.');
+    }
+    const rpcRes = (await invokePython({
+      action: 'resolve_document_real_path',
+      document_id: docIdNum,
+    })) as {
+      ok?: boolean;
+      error?: string;
+      data?: { absolute_path?: string | null; file_exists_on_disk?: boolean; error?: string | null };
+    };
+    if (!rpcRes?.ok) {
+      throw new Error(rpcRes?.error || 'Gagal memverifikasi path asli dokumen.');
+    }
+    const absPath = rpcRes.data?.absolute_path;
+    if (!absPath || !rpcRes.data?.file_exists_on_disk) {
+      throw new Error(rpcRes.data?.error || 'Berkas asli tidak ditemukan di disk.');
+    }
+    const resolved = fs.realpathSync(path.resolve(absPath));
+    const ext = path.extname(resolved).toLowerCase();
+    if (ext !== '.pdf' && ext !== '.epub') {
+      throw new Error('Hanya berkas PDF dan EPUB yang dapat dibuka.');
+    }
+    return resolved;
+  }
+
+  throw new Error('Parameter documentId atau filePath wajib disediakan.');
 }

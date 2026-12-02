@@ -32,6 +32,10 @@ from reader_service import (
     add_note,
     delete_bookmark,
     delete_note,
+    get_direct_epub_chapter_content,
+    get_direct_epub_metadata_and_toc,
+    get_direct_epub_resource,
+    get_direct_pdf_file_info,
     get_epub_chapter_content,
     get_epub_metadata_and_toc,
     get_epub_resource,
@@ -42,10 +46,14 @@ from reader_service import (
     get_reading_history,
     list_bookmarks,
     list_notes,
+    read_direct_pdf_byte_range,
     read_pdf_byte_range,
     reset_document_reader_settings,
+    resolve_document_real_path,
     sanitize_epub_html_fragment,
     save_reader_settings,
+    search_direct_epub_text,
+    search_direct_pdf_text,
     search_within_epub,
     search_within_pdf,
     update_note,
@@ -794,6 +802,113 @@ class Phase4ReaderTests(unittest.TestCase):
         self.assertTrue(info_after["file_exists_on_disk"])
         chunk = read_pdf_byte_range(self.db, doc_id, 0, 32)
         self.assertEqual(chunk["bytes_read"], 32)
+
+    def test_26_resolve_real_path_and_direct_pdf_epub_reader_actions(self) -> None:
+        pdf_id = self.doc_ids["Komunikasi Organisasi.pdf"]
+        epub_id = self.doc_ids["Panduan EPUB Aman.epub"]
+
+        real_pdf = resolve_document_real_path(self.db, pdf_id)
+        self.assertTrue(real_pdf["file_exists_on_disk"])
+        self.assertEqual(Path(real_pdf["absolute_path"]).resolve(), self.pdf_normal.resolve())
+
+        real_epub = resolve_document_real_path(self.db, epub_id)
+        self.assertTrue(real_epub["file_exists_on_disk"])
+        self.assertEqual(Path(real_epub["absolute_path"]).resolve(), self.epub_rich.resolve())
+
+        # Direct PDF outside library root (as if opened directly from OS / Open With)
+        outside_pdf = self.root / "Dokumen Lepas.pdf"
+        outside_pdf.write_bytes(
+            create_minimal_pdf_bytes(
+                [
+                    "Halaman satu membahas arsip lepas tanpa scan perpustakaan.",
+                    "Halaman dua membahas kata kunci komunikasi langsung.",
+                ]
+            )
+        )
+        direct_page_map = {
+            "Dokumen Lepas.pdf": [
+                "Halaman satu membahas arsip lepas tanpa scan perpustakaan.",
+                "Halaman dua membahas kata kunci komunikasi langsung.",
+            ]
+        }
+        fake_fitz = _install_fake_fitz_module(direct_page_map)
+        with patch.dict(sys.modules, {"fitz": fake_fitz}):
+            direct_info = get_direct_pdf_file_info(str(outside_pdf))
+            self.assertTrue(direct_info["file_exists_on_disk"])
+            self.assertEqual(direct_info["total_pages"], 2)
+            self.assertEqual(Path(direct_info["file_path"]).resolve(), outside_pdf.resolve())
+
+            pdf_search = search_direct_pdf_text(str(outside_pdf), "komunikasi langsung")
+            self.assertTrue(pdf_search["searchable_available"])
+            self.assertEqual([m["page_number"] for m in pdf_search["matches"]], [2])
+
+        byte_slice = read_direct_pdf_byte_range(str(outside_pdf), 0, 64)
+        self.assertEqual(byte_slice["bytes_read"], 64)
+        self.assertTrue(base64.b64decode(byte_slice["data_base64"]).startswith(b"%PDF-1.4"))
+
+        # Direct EPUB outside library root
+        outside_epub = _create_rich_epub(self.root / "Buku Lepas.epub")
+        epub_meta = get_direct_epub_metadata_and_toc(str(outside_epub))
+        self.assertTrue(epub_meta["file_exists_on_disk"])
+        self.assertIsNone(epub_meta["error"])
+        self.assertEqual(len(epub_meta["chapters"]), 2)
+        self.assertTrue(epub_meta["cover_data_url"].startswith("data:image/png;base64,"))
+
+        ch2 = get_direct_epub_chapter_content(
+            str(outside_epub), section_identifier="OEBPS/Text/chapter_2.xhtml"
+        )
+        self.assertIn("DOMPurify", ch2["plain_text"])
+        self.assertNotIn("<script", ch2["html_content"].lower())
+
+        img = get_direct_epub_resource(str(outside_epub), "OEBPS/Images/cover.png")
+        self.assertEqual(base64.b64decode(img["data_base64"]), TINY_PNG_BYTES)
+
+        epub_search = search_direct_epub_text(str(outside_epub), "DOMPurify")
+        self.assertGreaterEqual(epub_search["total_occurrences"], 1)
+        self.assertEqual(epub_search["matches"][0]["section_identifier"], "OEBPS/Text/chapter_2.xhtml")
+
+    def test_27_direct_reader_validation_blocks_wrong_ext_and_json_rpc_dispatch(self) -> None:
+        outside_pdf = self.root / "Berkas Langsung.pdf"
+        outside_pdf.write_bytes(create_minimal_pdf_bytes(["Konten langsung uji RPC."]))
+        outside_epub = _create_rich_epub(self.root / "Buku Langsung.epub")
+
+        wrong_ext = self.root / "bukan_pdf.txt"
+        wrong_ext.write_text("bukan pdf", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            get_direct_pdf_file_info(str(wrong_ext))
+        with self.assertRaises(ValueError):
+            get_direct_epub_metadata_and_toc(str(outside_pdf))
+
+        manager = LibraryManager(self.db)
+        pdf_id = self.doc_ids["Komunikasi Organisasi.pdf"]
+        fake_fitz = _install_fake_fitz_module(
+            {"Berkas Langsung.pdf": ["Konten langsung uji RPC."]}
+        )
+
+        rpc_cmds = [
+            {"action": "resolve_document_real_path", "document_id": pdf_id},
+            {"action": "get_direct_pdf_file_info", "file_path": str(outside_pdf)},
+            {"action": "read_direct_pdf_byte_range", "file_path": str(outside_pdf), "offset": 0, "length": 32},
+            {"action": "search_direct_pdf_text", "file_path": str(outside_pdf), "query": "langsung"},
+            {"action": "get_direct_epub_metadata_and_toc", "file_path": str(outside_epub)},
+            {"action": "get_direct_epub_chapter_content", "file_path": str(outside_epub)},
+            {
+                "action": "get_direct_epub_resource",
+                "file_path": str(outside_epub),
+                "resource_path": "OEBPS/Images/cover.png",
+            },
+            {"action": "search_direct_epub_text", "file_path": str(outside_epub), "query": "DOMPurify"},
+        ]
+
+        with patch.dict(sys.modules, {"fitz": fake_fitz}):
+            for idx, cmd in enumerate(rpc_cmds, start=1):
+                cmd["requestId"] = f"direct-req-{idx}"
+                resp = handle_command(cmd, self.db, self.indexer, manager)
+                self.assertTrue(resp["ok"], f"Direct RPC {cmd['action']} failed: {resp}")
+                line = _serialize_json_line(resp)
+                line.encode("cp1252")
+                parsed = json.loads(line)
+                self.assertEqual(parsed["requestId"], f"direct-req-{idx}")
 
 
 if __name__ == "__main__":

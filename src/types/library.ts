@@ -65,6 +65,14 @@ export interface OcrCapabilities {
   ready: boolean;
   notice: string;
   install_instructions: string[];
+  tesseract_version?: string | null;
+  tessdata_dir?: string | null;
+  dll_dir?: string | null;
+  has_osd?: boolean;
+  bundled?: boolean;
+  source?: string;
+  executable_ok?: boolean;
+  error_details?: string[];
 }
 
 export interface DocumentErrorItem {
@@ -181,6 +189,9 @@ export interface LibraryDocument {
   modifiedAt: string;
   isDemo: boolean;
   fileExistsOnDisk?: boolean;
+  absolutePath?: string | null;
+  isDirectFile?: boolean;
+  sourceFile?: File;
   pdfPages?: PdfPageContent[];
   epubChapters?: EpubChapterContent[];
   errorDetails?: DocumentErrorItem[];
@@ -395,6 +406,7 @@ export interface PdfFileInfo {
   documentId: string;
   title: string;
   relativePath: string;
+  absolutePath?: string | null;
   fileSize: number;
   totalPages: number;
   extractedPages: number;
@@ -442,6 +454,8 @@ export interface EpubMetadataResponse {
   documentId: string;
   title: string;
   author: string;
+  relativePath?: string;
+  absolutePath?: string | null;
   fileExistsOnDisk: boolean;
   error: string | null;
   coverDataUrl: string | null;
