@@ -5,9 +5,16 @@ const invoke = (action: string, params: Record<string, unknown> = {}) =>
 
 contextBridge.exposeInMainWorld('uolDesktop', {
   isDesktop: true,
-  selectFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:selectFolder'),
+  getRuntimeInfo: (): Promise<{ appVersion: string; userDataPath: string; dbPath: string }> =>
+    ipcRenderer.invoke('app:getRuntimeInfo'),
+  selectFolder: (title?: string): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:selectFolder', title),
   selectDocumentFile: (): Promise<string | null> =>
     ipcRenderer.invoke('dialog:selectDocumentFile'),
+  selectExportZipPath: (): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:selectExportZipPath'),
+  selectImportZipFile: (): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:selectImportZipFile'),
   invokeBackend: (payload: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke('backend:invoke', payload),
   scanFolder: (folderPath: string) => invoke('scan_folder', { folder_path: folderPath }),
@@ -51,6 +58,17 @@ contextBridge.exposeInMainWorld('uolDesktop', {
   clearSearchHistory: () => invoke('clear_search_history'),
   relocateDocument: (documentId: number, newFilePath: string) =>
     invoke('relocate_document', { document_id: documentId, new_file_path: newFilePath }),
+  exportLibrary: (payload: Record<string, unknown>) => invoke('export_library', payload),
+  startExportAsync: (payload: Record<string, unknown>) => invoke('start_export_async', payload),
+  getExportProgress: () => invoke('get_export_progress'),
+  cancelExport: () => invoke('cancel_export'),
+  validateImport: (packagePath: string, verifyHashes = true) =>
+    invoke('validate_import', { package_path: packagePath, verify_hashes: verifyHashes }),
+  executeImport: (payload: Record<string, unknown>) => invoke('execute_import', payload),
+  startImportAsync: (payload: Record<string, unknown>) => invoke('start_import_async', payload),
+  getImportProgress: () => invoke('get_import_progress'),
+  cancelImport: () => invoke('cancel_import'),
+  rebuildFtsIndex: () => invoke('rebuild_fts_index'),
   resetDatabase: () => invoke('reset_database'),
   optimizeDatabase: () => invoke('optimize_database'),
   getPdfFileInfo: (documentId: number) => invoke('get_pdf_file_info', { document_id: documentId }),

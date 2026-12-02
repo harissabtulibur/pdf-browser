@@ -24,3 +24,5 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Universal Offline Library
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true

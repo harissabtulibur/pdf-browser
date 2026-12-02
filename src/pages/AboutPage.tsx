@@ -1,12 +1,12 @@
 export function AboutPage() {
   const phases = [
-    { phase: 'Phase 1', title: 'Project Foundation (Aktif di Pratinjau)', status: 'Selesai' },
-    { phase: 'Phase 2', title: 'Windows Backend (Electron + Python + PyMuPDF + EbookLib)', status: 'Kerangka Siap' },
-    { phase: 'Phase 3', title: 'Search Engine (SQLite FTS5 penuh pada library.db)', status: 'Kerangka SQL/Python Siap' },
-    { phase: 'Phase 4', title: 'PDF & EPUB Reader Lanjutan (Rendering file biner asli)', status: 'Pratinjau Interaktif' },
-    { phase: 'Phase 5', title: 'Library Transfer (Export/Import paket lengkap)', status: 'Skrip Python Siap' },
-    { phase: 'Phase 6', title: 'Windows Installer (PyInstaller + electron-builder NSIS)', status: 'Workflow CI Siap' },
-    { phase: 'Phase 7', title: 'Android Companion (Kotlin + SAF + PDFium + WebView)', status: 'Kontrak Arsitektur Siap' },
+    { phase: 'Phase 1', title: 'Project Foundation & Antarmuka Utama', status: 'Tersedia' },
+    { phase: 'Phase 2', title: 'Backend Windows (Electron + Python + PyMuPDF + EbookLib + OCR Lokal)', status: 'Tersedia' },
+    { phase: 'Phase 3', title: 'Search Engine Dua Lapisan (SQLite FTS5 Penuh pada library.db)', status: 'Tersedia' },
+    { phase: 'Phase 4', title: 'PDF & EPUB Reader Lanjutan + Bookmark, Catatan & Riwayat', status: 'Tersedia' },
+    { phase: 'Phase 5', title: 'Library Export & Import (Folder/ZIP, SHA-256, Staging Aman & Merge)', status: 'Tersedia' },
+    { phase: 'Phase 6', title: 'Windows Installer (PyInstaller + electron-builder NSIS + GitHub Actions)', status: 'Konfigurasi & Workflow Siap' },
+    { phase: 'Phase 7', title: 'Android Companion App (Kotlin + SAF + PDFium + WebView)', status: 'Tahap Berikutnya (Kontrak Siap)' },
   ];
 
   return (

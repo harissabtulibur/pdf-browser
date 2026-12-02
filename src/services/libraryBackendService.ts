@@ -1,10 +1,16 @@
 import {
   BookmarkItem,
+  DesktopRuntimeInfo,
   DocumentErrorItem,
   EpubChapterPayload,
   EpubInDocSearchResult,
   EpubMetadataResponse,
+  ExportFormat,
+  ExportProgressSnapshot,
   FolderNode,
+  ImportMode,
+  ImportProgressSnapshot,
+  ImportValidationResult,
   IndexingProgressSnapshot,
   IndexingStatus,
   JobStatus,
@@ -27,10 +33,13 @@ import {
   ValidationReport,
 } from '../types/library';
 import {
+  getDesktopRuntimeInfo,
   invokeDesktopBackend,
   isElectronDesktop,
   selectDesktopDocumentFile,
+  selectDesktopExportZipPath,
   selectDesktopFolder,
+  selectDesktopImportZipFile,
 } from './desktopBridge';
 
 interface RawRpcEnvelope<T> {
@@ -323,11 +332,30 @@ async function callBackend<T>(action: string, params: Record<string, unknown> = 
 export const libraryBackendService = {
   isAvailable: isElectronDesktop,
 
-  selectFolder: async (): Promise<string | null> => {
+  getRuntimeInfo: async (): Promise<DesktopRuntimeInfo | null> => {
+    if (!isElectronDesktop()) return null;
+    return getDesktopRuntimeInfo();
+  },
+
+  selectFolder: async (title?: string): Promise<string | null> => {
     if (!isElectronDesktop()) {
       throw new Error('Dialog folder native hanya tersedia pada aplikasi desktop Electron.');
     }
-    return selectDesktopFolder();
+    return selectDesktopFolder(title);
+  },
+
+  selectExportZipPath: async (): Promise<string | null> => {
+    if (!isElectronDesktop()) {
+      throw new Error('Dialog simpan ZIP hanya tersedia pada aplikasi desktop Electron.');
+    }
+    return selectDesktopExportZipPath();
+  },
+
+  selectImportZipFile: async (): Promise<string | null> => {
+    if (!isElectronDesktop()) {
+      throw new Error('Dialog pemilih file ZIP hanya tersedia pada aplikasi desktop Electron.');
+    }
+    return selectDesktopImportZipFile();
   },
 
   scanFolder: (folderPath: string): Promise<BackendScanDiff> =>
@@ -517,6 +545,320 @@ export const libraryBackendService = {
     callBackend('reset_database'),
 
   optimizeDatabase: (): Promise<{ optimized: boolean }> => callBackend('optimize_database'),
+
+  rebuildFtsIndex: (): Promise<{
+    rebuilt: boolean;
+    content_fts_count: number;
+    metadata_fts_count: number;
+  }> => callBackend('rebuild_fts_index'),
+
+  startExportAsync: async (options: {
+    exportFormat: ExportFormat;
+    exportTargetDir?: string;
+    zipFilePath?: string;
+    folderPrefix?: string;
+    sourceDocumentsRoot?: string;
+  }): Promise<ExportProgressSnapshot> => {
+    const raw = await callBackend<{
+      state: ExportProgressSnapshot['state'];
+      phase: ExportProgressSnapshot['phase'];
+      export_format: ExportFormat;
+      folder_prefix: string;
+      total_files: number;
+      processed_files: number;
+      pdf_count: number;
+      epub_count: number;
+      total_bytes: number;
+      bytes_written: number;
+      current_file: string;
+      progress_percent: number;
+      elapsed_seconds: number;
+      export_path: string;
+      missing_source_files: string[];
+      error: string | null;
+    }>('start_export_async', {
+      export_format: options.exportFormat,
+      ...(options.exportTargetDir ? { export_target_dir: options.exportTargetDir } : {}),
+      ...(options.zipFilePath ? { zip_file_path: options.zipFilePath } : {}),
+      ...(options.folderPrefix ? { folder_prefix: options.folderPrefix } : {}),
+      ...(options.sourceDocumentsRoot
+        ? { source_documents_root: options.sourceDocumentsRoot }
+        : {}),
+    });
+    return {
+      state: raw.state,
+      phase: raw.phase,
+      exportFormat: raw.export_format,
+      folderPrefix: raw.folder_prefix ?? '',
+      totalFiles: raw.total_files ?? 0,
+      processedFiles: raw.processed_files ?? 0,
+      pdfCount: raw.pdf_count ?? 0,
+      epubCount: raw.epub_count ?? 0,
+      totalBytes: raw.total_bytes ?? 0,
+      bytesWritten: raw.bytes_written ?? 0,
+      currentFile: raw.current_file ?? '',
+      progressPercent: raw.progress_percent ?? 0,
+      elapsedSeconds: raw.elapsed_seconds ?? 0,
+      exportPath: raw.export_path ?? '',
+      missingSourceFiles: raw.missing_source_files ?? [],
+      error: raw.error ?? null,
+    };
+  },
+
+  getExportProgress: async (): Promise<ExportProgressSnapshot> => {
+    const raw = await callBackend<{
+      state: ExportProgressSnapshot['state'];
+      phase: ExportProgressSnapshot['phase'];
+      export_format: ExportFormat;
+      folder_prefix: string;
+      total_files: number;
+      processed_files: number;
+      pdf_count: number;
+      epub_count: number;
+      total_bytes: number;
+      bytes_written: number;
+      current_file: string;
+      progress_percent: number;
+      elapsed_seconds: number;
+      export_path: string;
+      missing_source_files: string[];
+      error: string | null;
+    }>('get_export_progress');
+    return {
+      state: raw.state,
+      phase: raw.phase,
+      exportFormat: raw.export_format,
+      folderPrefix: raw.folder_prefix ?? '',
+      totalFiles: raw.total_files ?? 0,
+      processedFiles: raw.processed_files ?? 0,
+      pdfCount: raw.pdf_count ?? 0,
+      epubCount: raw.epub_count ?? 0,
+      totalBytes: raw.total_bytes ?? 0,
+      bytesWritten: raw.bytes_written ?? 0,
+      currentFile: raw.current_file ?? '',
+      progressPercent: raw.progress_percent ?? 0,
+      elapsedSeconds: raw.elapsed_seconds ?? 0,
+      exportPath: raw.export_path ?? '',
+      missingSourceFiles: raw.missing_source_files ?? [],
+      error: raw.error ?? null,
+    };
+  },
+
+  cancelExport: async (): Promise<ExportProgressSnapshot> => {
+    const raw = await callBackend<{
+      state: ExportProgressSnapshot['state'];
+      phase: ExportProgressSnapshot['phase'];
+      export_format: ExportFormat;
+      folder_prefix: string;
+      total_files: number;
+      processed_files: number;
+      pdf_count: number;
+      epub_count: number;
+      total_bytes: number;
+      bytes_written: number;
+      current_file: string;
+      progress_percent: number;
+      elapsed_seconds: number;
+      export_path: string;
+      missing_source_files: string[];
+      error: string | null;
+    }>('cancel_export');
+    return {
+      state: raw.state,
+      phase: raw.phase,
+      exportFormat: raw.export_format,
+      folderPrefix: raw.folder_prefix ?? '',
+      totalFiles: raw.total_files ?? 0,
+      processedFiles: raw.processed_files ?? 0,
+      pdfCount: raw.pdf_count ?? 0,
+      epubCount: raw.epub_count ?? 0,
+      totalBytes: raw.total_bytes ?? 0,
+      bytesWritten: raw.bytes_written ?? 0,
+      currentFile: raw.current_file ?? '',
+      progressPercent: raw.progress_percent ?? 0,
+      elapsedSeconds: raw.elapsed_seconds ?? 0,
+      exportPath: raw.export_path ?? '',
+      missingSourceFiles: raw.missing_source_files ?? [],
+      error: raw.error ?? null,
+    };
+  },
+
+  validateImportPackage: async (
+    packagePath: string,
+    verifyHashes = true,
+  ): Promise<ImportValidationResult> => {
+    const raw = await callBackend<{
+      is_valid: boolean;
+      package_format_version: string | null;
+      schema_version: number | null;
+      total_manifest_files: number;
+      verified_files: number;
+      missing_files: string[];
+      hash_mismatches: string[];
+      errors: string[];
+      source_type?: 'folder' | 'zip';
+      source_path?: string;
+      exported_at?: string | null;
+      pdf_count?: number;
+      epub_count?: number;
+      corrupt_files?: string[];
+      duplicate_count?: number;
+      duplicate_files?: string[];
+      new_count?: number;
+      estimated_size_bytes?: number;
+      db_valid?: boolean;
+      fts5_compatible?: boolean;
+      fts5_needs_rebuild?: boolean;
+      warnings?: string[];
+      compatibility_notes?: string[];
+    }>('validate_import', { package_path: packagePath, verify_hashes: verifyHashes });
+    return {
+      isValid: Boolean(raw.is_valid),
+      sourceType: raw.source_type ?? 'folder',
+      sourcePath: raw.source_path ?? packagePath,
+      packageFormatVersion: raw.package_format_version,
+      schemaVersion: raw.schema_version,
+      exportedAt: raw.exported_at ?? null,
+      totalManifestFiles: raw.total_manifest_files ?? 0,
+      pdfCount: raw.pdf_count ?? 0,
+      epubCount: raw.epub_count ?? 0,
+      verifiedFiles: raw.verified_files ?? 0,
+      missingFiles: raw.missing_files ?? [],
+      hashMismatches: raw.hash_mismatches ?? [],
+      corruptFiles: raw.corrupt_files ?? raw.hash_mismatches ?? [],
+      duplicateCount: raw.duplicate_count ?? 0,
+      duplicateFiles: raw.duplicate_files ?? [],
+      newCount: raw.new_count ?? 0,
+      estimatedSizeBytes: raw.estimated_size_bytes ?? 0,
+      dbValid: Boolean(raw.db_valid),
+      fts5Compatible: Boolean(raw.fts5_compatible),
+      fts5NeedsRebuild: Boolean(raw.fts5_needs_rebuild),
+      errors: raw.errors ?? [],
+      warnings: raw.warnings ?? [],
+      compatibilityNotes: raw.compatibility_notes ?? [],
+    };
+  },
+
+  startImportAsync: async (options: {
+    packagePath: string;
+    mode: ImportMode;
+    targetDocumentsDir?: string;
+    verifyHashes?: boolean;
+  }): Promise<ImportProgressSnapshot> => {
+    const raw = await callBackend<{
+      state: ImportProgressSnapshot['state'];
+      mode: ImportMode;
+      total_files: number;
+      processed_files: number;
+      imported_documents: number;
+      skipped_duplicates: number;
+      renamed_conflicts: number;
+      current_file: string;
+      progress_percent: number;
+      elapsed_seconds: number;
+      target_documents_dir: string;
+      backup_db_path: string;
+      fts5_rebuilt: boolean;
+      error: string | null;
+      warnings: string[];
+    }>('start_import_async', {
+      package_path: options.packagePath,
+      mode: options.mode,
+      ...(options.targetDocumentsDir ? { target_documents_dir: options.targetDocumentsDir } : {}),
+      verify_hashes: options.verifyHashes ?? true,
+    });
+    return {
+      state: raw.state,
+      mode: raw.mode,
+      totalFiles: raw.total_files ?? 0,
+      processedFiles: raw.processed_files ?? 0,
+      importedDocuments: raw.imported_documents ?? 0,
+      skippedDuplicates: raw.skipped_duplicates ?? 0,
+      renamedConflicts: raw.renamed_conflicts ?? 0,
+      currentFile: raw.current_file ?? '',
+      progressPercent: raw.progress_percent ?? 0,
+      elapsedSeconds: raw.elapsed_seconds ?? 0,
+      targetDocumentsDir: raw.target_documents_dir ?? '',
+      backupDbPath: raw.backup_db_path ?? '',
+      fts5Rebuilt: Boolean(raw.fts5_rebuilt),
+      error: raw.error ?? null,
+      warnings: raw.warnings ?? [],
+    };
+  },
+
+  getImportProgress: async (): Promise<ImportProgressSnapshot> => {
+    const raw = await callBackend<{
+      state: ImportProgressSnapshot['state'];
+      mode: ImportMode;
+      total_files: number;
+      processed_files: number;
+      imported_documents: number;
+      skipped_duplicates: number;
+      renamed_conflicts: number;
+      current_file: string;
+      progress_percent: number;
+      elapsed_seconds: number;
+      target_documents_dir: string;
+      backup_db_path: string;
+      fts5_rebuilt: boolean;
+      error: string | null;
+      warnings: string[];
+    }>('get_import_progress');
+    return {
+      state: raw.state,
+      mode: raw.mode,
+      totalFiles: raw.total_files ?? 0,
+      processedFiles: raw.processed_files ?? 0,
+      importedDocuments: raw.imported_documents ?? 0,
+      skippedDuplicates: raw.skipped_duplicates ?? 0,
+      renamedConflicts: raw.renamed_conflicts ?? 0,
+      currentFile: raw.current_file ?? '',
+      progressPercent: raw.progress_percent ?? 0,
+      elapsedSeconds: raw.elapsed_seconds ?? 0,
+      targetDocumentsDir: raw.target_documents_dir ?? '',
+      backupDbPath: raw.backup_db_path ?? '',
+      fts5Rebuilt: Boolean(raw.fts5_rebuilt),
+      error: raw.error ?? null,
+      warnings: raw.warnings ?? [],
+    };
+  },
+
+  cancelImport: async (): Promise<ImportProgressSnapshot> => {
+    const raw = await callBackend<{
+      state: ImportProgressSnapshot['state'];
+      mode: ImportMode;
+      total_files: number;
+      processed_files: number;
+      imported_documents: number;
+      skipped_duplicates: number;
+      renamed_conflicts: number;
+      current_file: string;
+      progress_percent: number;
+      elapsed_seconds: number;
+      target_documents_dir: string;
+      backup_db_path: string;
+      fts5_rebuilt: boolean;
+      error: string | null;
+      warnings: string[];
+    }>('cancel_import');
+    return {
+      state: raw.state,
+      mode: raw.mode,
+      totalFiles: raw.total_files ?? 0,
+      processedFiles: raw.processed_files ?? 0,
+      importedDocuments: raw.imported_documents ?? 0,
+      skippedDuplicates: raw.skipped_duplicates ?? 0,
+      renamedConflicts: raw.renamed_conflicts ?? 0,
+      currentFile: raw.current_file ?? '',
+      progressPercent: raw.progress_percent ?? 0,
+      elapsedSeconds: raw.elapsed_seconds ?? 0,
+      targetDocumentsDir: raw.target_documents_dir ?? '',
+      backupDbPath: raw.backup_db_path ?? '',
+      fts5Rebuilt: Boolean(raw.fts5_rebuilt),
+      error: raw.error ?? null,
+      warnings: raw.warnings ?? [],
+    };
+  },
 
   getPdfFileInfo: async (documentId: string): Promise<PdfFileInfo> => {
     const raw = await callBackend<{

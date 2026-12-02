@@ -46,14 +46,29 @@ jobs:
         working-directory: backend
         run: pip install -r requirements.txt
 
-      - name: Run Python unit tests
+      - name: Run Python unit tests (pytest + unittest)
         working-directory: backend
         run: pytest ../tests -v
 
       - name: Bundle Python backend with PyInstaller
         working-directory: backend
         run: |
-          pyinstaller --onefile --noconsole --paths . --add-data "../database;database" --name uol-backend main.py
+          pyinstaller --onefile --noconsole --paths . --add-data "../database;database" `
+            --hidden-import=sqlite3 --hidden-import=fitz --hidden-import=pytesseract `
+            --hidden-import=PIL --hidden-import=ebooklib --hidden-import=bs4 `
+            --hidden-import=lxml --hidden-import=exporter --hidden-import=importer `
+            --hidden-import=reader_service --hidden-import=ocr_engine `
+            --hidden-import=library_manager --hidden-import=scanner `
+            --hidden-import=search --hidden-import=indexer `
+            --hidden-import=pdf_parser --hidden-import=epub_parser `
+            --name uol-backend main.py
+
+      - name: Verify bundled backend executable
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "backend/dist/uol-backend.exe")) {
+            throw "Bundle backend gagal: backend/dist/uol-backend.exe tidak ditemukan."
+          }
 
       - name: Install Electron dependencies
         working-directory: desktop
@@ -67,8 +82,21 @@ jobs:
         working-directory: desktop
         run: npm run package:win
 
+      - name: Verify NSIS installer artifact
+        shell: pwsh
+        run: |
+          $exe = "installer/dist/UniversalOfflineLibrary-Setup.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Installer gagal dibuat: $exe tidak ditemukan."
+          }
+          $item = Get-Item $exe
+          if ($item.Length -lt 1048576) {
+            throw "Ukuran installer tidak wajar ($($item.Length) bytes)."
+          }
+
       - name: Upload Windows Installer Artifact
         uses: actions/upload-artifact@v4
         with:
           name: UniversalOfflineLibrary-Windows-Setup
           path: installer/dist/UniversalOfflineLibrary-Setup.exe
+          if-no-files-found: error

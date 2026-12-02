@@ -478,3 +478,84 @@ export interface EpubInDocSearchResult {
   matches: EpubInDocMatch[];
 }
 
+export interface DesktopRuntimeInfo {
+  appVersion: string;
+  userDataPath: string;
+  dbPath: string;
+}
+
+export type ExportFormat = 'folder' | 'zip';
+
+export interface ExportProgressSnapshot {
+  state: 'idle' | 'running' | 'completed' | 'cancelled' | 'error';
+  phase: 'idle' | 'preparing_db' | 'copying' | 'packaging_zip' | 'finalizing' | 'completed';
+  exportFormat: ExportFormat;
+  folderPrefix: string;
+  totalFiles: number;
+  processedFiles: number;
+  pdfCount: number;
+  epubCount: number;
+  totalBytes: number;
+  bytesWritten: number;
+  currentFile: string;
+  progressPercent: number;
+  elapsedSeconds: number;
+  exportPath: string;
+  missingSourceFiles: string[];
+  error: string | null;
+}
+
+export type ImportMode = 'new_library' | 'merge' | 'cancel';
+
+export interface ImportValidationResult {
+  isValid: boolean;
+  sourceType: 'folder' | 'zip';
+  sourcePath: string;
+  packageFormatVersion: string | null;
+  schemaVersion: number | null;
+  exportedAt: string | null;
+  totalManifestFiles: number;
+  pdfCount: number;
+  epubCount: number;
+  verifiedFiles: number;
+  missingFiles: string[];
+  hashMismatches: string[];
+  corruptFiles: string[];
+  duplicateCount: number;
+  duplicateFiles: string[];
+  newCount: number;
+  estimatedSizeBytes: number;
+  dbValid: boolean;
+  fts5Compatible: boolean;
+  fts5NeedsRebuild: boolean;
+  errors: string[];
+  warnings: string[];
+  compatibilityNotes: string[];
+}
+
+export interface ImportProgressSnapshot {
+  state:
+    | 'idle'
+    | 'validating'
+    | 'staging'
+    | 'verifying_db'
+    | 'applying'
+    | 'completed'
+    | 'cancelled'
+    | 'error';
+  mode: ImportMode;
+  totalFiles: number;
+  processedFiles: number;
+  importedDocuments: number;
+  skippedDuplicates: number;
+  renamedConflicts: number;
+  currentFile: string;
+  progressPercent: number;
+  elapsedSeconds: number;
+  targetDocumentsDir: string;
+  backupDbPath: string;
+  fts5Rebuilt: boolean;
+  error: string | null;
+  warnings: string[];
+}
+

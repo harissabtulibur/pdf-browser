@@ -17,8 +17,14 @@ import {
   ActivityEvent,
   AppSettings,
   BookmarkItem,
+  DesktopRuntimeInfo,
   DocumentErrorItem,
+  ExportFormat,
+  ExportProgressSnapshot,
   FolderNode,
+  ImportMode,
+  ImportProgressSnapshot,
+  ImportValidationResult,
   IndexingProgressSnapshot,
   LibraryDocument,
   NoteItem,
@@ -222,6 +228,7 @@ export function useLibraryState() {
     isDesktopMode ? [] : loadArrayJson<SearchHistoryItem>(STORAGE_KEYS.searchHistory, []),
   );
   const [desktopAuthors, setDesktopAuthors] = useState<string[]>([]);
+  const [runtimeInfo, setRuntimeInfo] = useState<DesktopRuntimeInfo | null>(null);
   const [activities, setActivities] = useState<ActivityEvent[]>(
     isDesktopMode ? [] : DEMO_ACTIVITIES,
   );
@@ -287,6 +294,7 @@ export function useLibraryState() {
         loadedHistory,
         lastOpened,
         readerCfgScope,
+        rtInfo,
       ] = await Promise.all([
         libraryBackendService.getLibraryStatistics(),
         libraryBackendService.getDocuments(),
@@ -301,6 +309,7 @@ export function useLibraryState() {
         libraryBackendService.getReadingHistory(),
         libraryBackendService.getLastOpenedDocument(),
         libraryBackendService.getReaderSettings(),
+        libraryBackendService.getRuntimeInfo(),
       ]);
       setDesktopStats(stats);
       setFolders(loadedFolders);
@@ -314,9 +323,11 @@ export function useLibraryState() {
       setNotes(loadedNotes);
       setHistory(loadedHistory);
       setDesktopLastOpened(lastOpened);
+      setRuntimeInfo(rtInfo);
       setSettingsState((prev) => ({
         ...prev,
         libraryRootPath: stats.active_library_root || prev.libraryRootPath,
+        databasePath: rtInfo?.dbPath || prev.databasePath,
         readerTheme: readerCfgScope.global.theme,
         readerFontFamily: readerCfgScope.global.fontFamily,
         readerFontSize: readerCfgScope.global.fontSize,
@@ -1376,8 +1387,93 @@ export function useLibraryState() {
     return newDocs.length;
   };
 
+  const selectExportDestination = async (format: ExportFormat): Promise<string | null> => {
+    if (!isDesktopMode) return null;
+    if (format === 'zip') {
+      return libraryBackendService.selectExportZipPath();
+    }
+    return libraryBackendService.selectFolder('Pilih Folder Tujuan Ekspor Perpustakaan');
+  };
+
+  const startDesktopExport = async (options: {
+    exportFormat: ExportFormat;
+    destinationPath: string;
+    folderPrefix?: string;
+  }): Promise<ExportProgressSnapshot> => {
+    return libraryBackendService.startExportAsync({
+      exportFormat: options.exportFormat,
+      ...(options.exportFormat === 'zip'
+        ? { zipFilePath: options.destinationPath }
+        : { exportTargetDir: options.destinationPath }),
+      folderPrefix: options.folderPrefix || undefined,
+    });
+  };
+
+  const pollDesktopExportProgress = async (): Promise<ExportProgressSnapshot> =>
+    libraryBackendService.getExportProgress();
+
+  const cancelDesktopExport = async (): Promise<ExportProgressSnapshot> =>
+    libraryBackendService.cancelExport();
+
+  const selectImportSource = async (sourceType: 'folder' | 'zip'): Promise<string | null> => {
+    if (!isDesktopMode) return null;
+    if (sourceType === 'zip') {
+      return libraryBackendService.selectImportZipFile();
+    }
+    return libraryBackendService.selectFolder('Pilih Folder Paket UniversalOfflineLibrary_Export');
+  };
+
+  const selectImportTargetFolder = async (): Promise<string | null> => {
+    if (!isDesktopMode) return null;
+    return libraryBackendService.selectFolder('Pilih Folder Tujuan Penyimpanan Dokumen Impor');
+  };
+
+  const validateDesktopImport = async (packagePath: string): Promise<ImportValidationResult> =>
+    libraryBackendService.validateImportPackage(packagePath, true);
+
+  const startDesktopImport = async (options: {
+    packagePath: string;
+    mode: ImportMode;
+    targetDocumentsDir?: string;
+  }): Promise<ImportProgressSnapshot> =>
+    libraryBackendService.startImportAsync({
+      packagePath: options.packagePath,
+      mode: options.mode,
+      targetDocumentsDir: options.targetDocumentsDir,
+      verifyHashes: true,
+    });
+
+  const pollDesktopImportProgress = async (): Promise<ImportProgressSnapshot> =>
+    libraryBackendService.getImportProgress();
+
+  const cancelDesktopImport = async (): Promise<ImportProgressSnapshot> =>
+    libraryBackendService.cancelImport();
+
+  const rebuildFtsIndex = async (): Promise<{ ok: boolean; message: string }> => {
+    if (!isDesktopMode) {
+      return {
+        ok: true,
+        message: 'Rebuild FTS5 hanya dijalankan pada database SQLite desktop.',
+      };
+    }
+    try {
+      const res = await libraryBackendService.rebuildFtsIndex();
+      await refreshDesktopLibrary();
+      return {
+        ok: true,
+        message: `Indeks FTS5 dibangun ulang (${res.content_fts_count} chunk teks, ${res.metadata_fts_count} metadata).`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
   return {
     isDesktopMode,
+    runtimeInfo,
     desktopStats,
     ocrCapabilities,
     validationReport,
@@ -1412,6 +1508,18 @@ export function useLibraryState() {
     relocateMissingDocument,
     resetDatabase,
     optimizeDatabase,
+    rebuildFtsIndex,
+    refreshDesktopLibrary,
+    selectExportDestination,
+    startDesktopExport,
+    pollDesktopExportProgress,
+    cancelDesktopExport,
+    selectImportSource,
+    selectImportTargetFolder,
+    validateDesktopImport,
+    startDesktopImport,
+    pollDesktopImportProgress,
+    cancelDesktopImport,
     addBookmark,
     removeBookmark,
     addNote,

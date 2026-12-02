@@ -2,6 +2,7 @@ import { AlertTriangle, Check, CheckCircle2, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
   AppSettings,
+  DesktopRuntimeInfo,
   OcrCapabilities,
   OcrLanguage,
   ReaderTheme,
@@ -15,6 +16,9 @@ interface SettingsPageProps {
   totalDocs: number;
   ocrCapabilities: OcrCapabilities;
   isDesktopMode: boolean;
+  runtimeInfo?: DesktopRuntimeInfo | null;
+  onOpenExportModal?: () => void;
+  onRebuildFtsIndex?: () => Promise<{ ok: boolean; message: string }>;
   onResetDatabase: () => Promise<{ ok: boolean; message: string }>;
   onOptimizeDatabase: () => Promise<{ ok: boolean; message: string }>;
 }
@@ -25,6 +29,9 @@ export function SettingsPage({
   totalDocs,
   ocrCapabilities,
   isDesktopMode,
+  runtimeInfo,
+  onOpenExportModal,
+  onRebuildFtsIndex,
   onResetDatabase,
   onOptimizeDatabase,
 }: SettingsPageProps) {
@@ -434,14 +441,18 @@ export function SettingsPage({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() =>
-              showNotice(
-                'Backup & Restore file biner library.db tersedia melalui Export/Import Library.',
-              )
-            }
+            onClick={() => {
+              if (onOpenExportModal) {
+                onOpenExportModal();
+              } else {
+                showNotice(
+                  'Backup & Restore file biner library.db tersedia melalui Export/Import Library.',
+                );
+              }
+            }}
             className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
           >
-            Backup Database
+            Backup Database (Export Library)
           </button>
           <button
             type="button"
@@ -458,6 +469,23 @@ export function SettingsPage({
           >
             {isOptimizingDb ? 'Mengoptimasi...' : 'Optimasi Database'}
           </button>
+          {onRebuildFtsIndex && (
+            <button
+              type="button"
+              disabled={isOptimizingDb || isResettingDb}
+              onClick={() => {
+                void (async () => {
+                  setIsOptimizingDb(true);
+                  const res = await onRebuildFtsIndex();
+                  setIsOptimizingDb(false);
+                  showNotice(res.message);
+                })();
+              }}
+              className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Bangun Ulang Indeks FTS5
+            </button>
+          )}
           <button
             type="button"
             disabled={isResettingDb}
@@ -524,7 +552,10 @@ export function SettingsPage({
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">F. Aplikasi</h2>
         <div className="grid grid-cols-1 gap-3 text-slate-600 dark:text-slate-400 sm:grid-cols-2">
           <div>
-            Versi Aplikasi: <strong className="font-mono-data text-slate-900 dark:text-slate-100">0.2.0-phase2-ocr</strong>
+            Versi Aplikasi:{' '}
+            <strong className="font-mono-data text-slate-900 dark:text-slate-100">
+              {runtimeInfo?.appVersion || '1.0.0'}
+            </strong>
           </div>
           <div>
             Lingkungan Saat Ini:{' '}
@@ -533,6 +564,14 @@ export function SettingsPage({
             </strong>
           </div>
         </div>
+        {runtimeInfo?.dbPath && (
+          <div className="break-all text-slate-600 dark:text-slate-400">
+            Lokasi User Data Database (di luar Program Files, aman saat update/uninstall):{' '}
+            <code className="font-mono-data text-slate-900 dark:text-slate-100">
+              {runtimeInfo.dbPath}
+            </code>
+          </div>
+        )}
         <p className="leading-relaxed text-slate-500 dark:text-slate-400">
           Log error lokal disimpan di tabel <code className="font-mono-data">indexing_errors</code> dalam <code className="font-mono-data">library.db</code> tanpa telemetri eksternal atau koneksi cloud.
         </p>

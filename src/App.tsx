@@ -23,6 +23,7 @@ import { NavSection, ReaderTarget } from './types/library';
 export default function App() {
   const {
     isDesktopMode,
+    runtimeInfo,
     desktopStats,
     ocrCapabilities,
     validationReport,
@@ -57,6 +58,18 @@ export default function App() {
     relocateMissingDocument,
     resetDatabase,
     optimizeDatabase,
+    rebuildFtsIndex,
+    refreshDesktopLibrary,
+    selectExportDestination,
+    startDesktopExport,
+    pollDesktopExportProgress,
+    cancelDesktopExport,
+    selectImportSource,
+    selectImportTargetFolder,
+    validateDesktopImport,
+    startDesktopImport,
+    pollDesktopImportProgress,
+    cancelDesktopImport,
     addBookmark,
     removeBookmark,
     addNote,
@@ -314,7 +327,16 @@ export default function App() {
           {activeNav === 'impor' && (
             <ImportLibraryPage
               documents={documents}
+              isDesktopMode={isDesktopMode}
+              activeLibraryRoot={settings.libraryRootPath}
               onOpenExportModal={() => setExportModalOpen(true)}
+              onSelectImportSource={selectImportSource}
+              onSelectImportTargetFolder={selectImportTargetFolder}
+              onValidateDesktopImport={validateDesktopImport}
+              onStartDesktopImport={startDesktopImport}
+              onPollImportProgress={pollDesktopImportProgress}
+              onCancelDesktopImport={cancelDesktopImport}
+              onRefreshLibrary={refreshDesktopLibrary}
               onImportValidated={(summary) => {
                 logActivity('import', summary);
                 showToast(summary);
@@ -329,6 +351,9 @@ export default function App() {
               totalDocs={documents.length}
               ocrCapabilities={ocrCapabilities}
               isDesktopMode={isDesktopMode}
+              runtimeInfo={runtimeInfo}
+              onOpenExportModal={() => setExportModalOpen(true)}
+              onRebuildFtsIndex={rebuildFtsIndex}
               onResetDatabase={async () => {
                 const res = await resetDatabase();
                 showToast(res.message);
@@ -350,6 +375,13 @@ export default function App() {
         open={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
         documents={documents}
+        folders={folders}
+        isDesktopMode={isDesktopMode}
+        activeLibraryRoot={settings.libraryRootPath}
+        onSelectExportDestination={selectExportDestination}
+        onStartDesktopExport={startDesktopExport}
+        onPollExportProgress={pollDesktopExportProgress}
+        onCancelExport={cancelDesktopExport}
         onExported={(msg) => {
           logActivity('import', msg);
           showToast(msg);

@@ -408,6 +408,58 @@ class LibraryDatabase:
             conn.commit()
             conn.execute("VACUUM;")
 
+    def rebuild_fts_indexes(self) -> dict[str, int]:
+        """Safely rebuild FTS5 virtual tables from existing content_chunks and documents without losing user data."""
+        with self.connect() as conn:
+            conn.execute("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES('rebuild');")
+            conn.execute("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES('rebuild');")
+            content_count = int(conn.execute("SELECT COUNT(*) AS c FROM content_chunks_fts").fetchone()["c"])
+            meta_count = int(conn.execute("SELECT COUNT(*) AS c FROM documents_metadata_fts").fetchone()["c"])
+            return {
+                "content_fts_count": content_count,
+                "metadata_fts_count": meta_count,
+            }
+
+    def backup_to(self, dest_db_path: str | Path, journal_mode: str = "DELETE") -> Path:
+        """Create a self-contained consistent SQLite backup of library.db safe under WAL mode."""
+        dest = Path(dest_db_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            dest.unlink()
+
+        src_conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        dest_conn = sqlite3.connect(str(dest), timeout=30.0)
+        try:
+            src_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            src_conn.backup(dest_conn)
+            dest_conn.commit()
+            if journal_mode in ("DELETE", "WAL"):
+                dest_conn.execute(f"PRAGMA journal_mode = {journal_mode};")
+                dest_conn.commit()
+        finally:
+            dest_conn.close()
+            src_conn.close()
+        return dest
+
+    def restore_from(self, src_db_path: str | Path) -> int:
+        """Atomically replace active library.db contents from a validated source SQLite file."""
+        src = Path(src_db_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"Database sumber tidak ditemukan: {src}")
+
+        src_conn = sqlite3.connect(str(src), timeout=30.0)
+        dest_conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        try:
+            src_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            src_conn.backup(dest_conn)
+            dest_conn.commit()
+            dest_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            dest_conn.commit()
+        finally:
+            dest_conn.close()
+            src_conn.close()
+        return self.initialize()
+
     def reset_database(self) -> int:
         """Wipe all tables/FTS5 indexes inside library.db and recreate fresh v4 schema safely."""
         with self.connect() as conn:

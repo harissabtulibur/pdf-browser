@@ -1,0 +1,628 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe
+cachedir: .pytest_cache
+rootdir: D:\a\pdf-browser\pdf-browser
+plugins: platformdirs-4.14.8
+collecting ... collected 59 items
+
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_chunk_text_respects_boundaries PASSED [  1%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_database_initializes_and_syncs_fts5 PASSED [  3%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_importer_blocks_path_traversal PASSED [  5%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_scanner_skips_unsupported_extensions PASSED [  6%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_all_eight_document_types_ocr_and_six_search_cases PASSED [  8%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_chunk_offsets_and_fts5_trigger_sync PASSED [ 10%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_epub_simple_multichapter_and_corrupt PASSED [ 11%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_pdf_classifications_text_empty_scanned_mixed_and_corrupt PASSED [ 13%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_resume_indexing_preserves_completed_and_finishes_queued PASSED [ 15%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_rpc_handle_command_operations PASSED [ 16%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_scanner_nested_folders_duplicates_changed_and_missing PASSED [ 18%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_tesseract_missing_and_ocr_resume PASSED [ 20%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_v1_to_v3_database_migration_preserves_existing_data PASSED [ 22%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_01_single_word_search PASSED [ 23%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_02_multi_word_and_combined_search PASSED [ 25%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_03_phrase_search PASSED [ 27%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_04_pdf_content_search PASSED [ 28%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_05_pdf_ocr_content_search PASSED [ 30%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_06_epub_chapter_and_subchapter_search PASSED [ 32%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_07_title_search PASSED [ 33%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_08_filename_search_including_underscores PASSED [ 35%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_09_metadata_fallback_on_failed_ocr_with_exact_notice PASSED [ 37%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_10_filter_pdf_and_epub PASSED [ 38%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_11_filter_folder_author_and_index_state PASSED [ 40%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_12_pagination_limit_offset_has_more PASSED [ 42%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_13_ranking_and_sorting_modes PASSED [ 44%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_14_snippet_and_matched_terms_without_raw_html PASSED [ 45%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_15_pdf_page_navigation_metadata PASSED [ 47%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_16_epub_chapter_navigation_has_no_fake_pages PASSED [ 49%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_17_missing_document_detection_and_relocation PASSED [ 50%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_18_special_characters_safe_sanitization PASSED [ 52%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_19_empty_too_short_and_empty_library_states PASSED [ 54%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_20_large_600_document_collection_and_search_history PASSED [ 55%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_21_windows_cp1252_json_stdio_and_database_reset PASSED [ 57%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_01_open_valid_pdf_metadata_and_file_info PASSED [ 59%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_02_pdf_byte_range_streaming_bounded_chunks PASSED [ 61%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_03_pdf_page_navigation_and_bounds PASSED [ 62%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_04_open_pdf_from_search_result_to_matched_page PASSED [ 64%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_05_metadata_fallback_opens_pdf_at_page_one PASSED [ 66%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_06_search_within_indexed_pdf_without_rerunning_ocr PASSED [ 67%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_07_search_within_ocr_pdf_and_unocr_scanned_pdf_notice PASSED [ 69%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_08_open_corrupt_or_missing_pdf_gracefully PASSED [ 71%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_09_open_encrypted_drm_epub_blocked_cleanly PASSED [ 72%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_10_open_valid_epub_cover_and_hierarchical_toc PASSED [ 74%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_11_stream_single_epub_chapter_with_cfi_and_subchapter FAILED [ 76%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_12_epub_chapter_prev_next_and_anchor_rewrites FAILED [ 77%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_13_epub_sanitizer_blocks_xss_and_external_links FAILED [ 79%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_14_epub_resource_lazy_image_and_traversal_protection PASSED [ 81%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_15_epub_formatting_settings_global_per_doc_and_reset PASSED [ 83%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_16_search_within_epub_across_chapters FAILED [ 84%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_17_bookmarks_crud_pdf_and_epub_persistence PASSED [ 86%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_18_notes_create_edit_list_delete_persistence PASSED [ 88%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_19_reading_history_and_resume_last_document PASSED [ 89%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_20_schema_v5_idempotent_migration_from_v4 FAILED [ 91%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_21_large_pdf_memory_bounded_streaming PASSED [ 93%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_22_large_epub_single_chapter_memory_bounded FAILED [ 94%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_23_reader_path_confinement_blocks_outside_library_root PASSED [ 96%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_24_windows_cp1252_safe_json_stdio_dispatch_all_phase4_actions FAILED [ 98%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_25_relocate_missing_document_restores_reader_access PASSED [100%]
+
+================================== FAILURES ===================================
+_ Phase4ReaderTests.test_11_stream_single_epub_chapter_with_cfi_and_subchapter _
+
+self = <test_phase4_reader.Phase4ReaderTests testMethod=test_11_stream_single_epub_chapter_with_cfi_and_subchapter>
+
+    def test_11_stream_single_epub_chapter_with_cfi_and_subchapter(self) -> None:
+        epub_id = self.doc_ids["Panduan EPUB Aman.epub"]
+>       ch1 = get_epub_chapter_content(
+            self.db, epub_id, section_identifier="OEBPS/Text/chapter_1.xhtml"
+        )
+
+..\tests\test_phase4_reader.py:405: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+db = <database.LibraryDatabase object at 0x00000187D3662450>, document_id = 5
+chapter_id = None, section_identifier = 'OEBPS/Text/chapter_1.xhtml'
+
+    def get_epub_chapter_content(
+        db: LibraryDatabase,
+        document_id: int,
+        chapter_id: int | None = None,
+        section_identifier: str | None = None,
+    ) -> dict[str, Any]:
+        """Load and sanitize ONLY the requested chapter from the EPUB ZIP archive."""
+        doc_dict, abs_path, missing_err = _resolve_document_path(db, document_id)
+        if str(doc_dict.get("format")) != "EPUB":
+            raise ValueError("Dokumen yang diminta bukan berformat EPUB.")
+        if abs_path is None:
+            raise FileNotFoundError(missing_err or "Berkas EPUB tidak ditemukan di disk.")
+    
+        with db.connect() as conn:
+            db_chapters = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, title, subchapter_title, section_order, section_identifier
+                    FROM chapters
+                    WHERE document_id = ?
+                    ORDER BY section_order ASC, id ASC
+                    """,
+                    (document_id,),
+                ).fetchall()
+            ]
+    
+        target_ch: dict[str, Any] | None = None
+        if chapter_id is not None:
+            target_ch = next((c for c in db_chapters if int(c["id"]) == int(chapter_id)), None)
+        if target_ch is None and section_identifier:
+            norm_sec = _safe_zip_member_path(section_identifier) or section_identifier
+            target_ch = next(
+                (c for c in db_chapters if str(c["section_identifier"]) == norm_sec), None
+            )
+        if target_ch is None and db_chapters:
+            target_ch = db_chapters[0]
+    
+        try:
+            with zipfile.ZipFile(abs_path, "r") as zf:
+                pkg = _parse_epub_package(zf)
+                names = pkg["valid_members"]
+                sec_id = (
+                    str(target_ch["section_identifier"])
+                    if target_ch
+                    else (section_identifier or (pkg["spine"][0]["section_identifier"] if pkg["spine"] else ""))
+                )
+                safe_sec = _safe_zip_member_path(sec_id)
+                if not safe_sec or safe_sec not in names:
+>                   raise FileNotFoundError(f"Bagian EPUB tidak ditemukan di dalam arsip: {sec_id}")
+E                   FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+
+reader_service.py:873: FileNotFoundError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmp6tsaf689\Perpustakaan\Arsip\Dokumen Rusak.pdf
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 96, in <lambda>
+    fake_fitz.open = lambda p: FakeDoc(str(p))
+                               ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 79, in __init__
+    raise ValueError("Invalid PDF header")
+ValueError: Invalid PDF header
+____ Phase4ReaderTests.test_12_epub_chapter_prev_next_and_anchor_rewrites _____
+
+self = <test_phase4_reader.Phase4ReaderTests testMethod=test_12_epub_chapter_prev_next_and_anchor_rewrites>
+
+    def test_12_epub_chapter_prev_next_and_anchor_rewrites(self) -> None:
+        epub_id = self.doc_ids["Panduan EPUB Aman.epub"]
+        meta = get_epub_metadata_and_toc(self.db, epub_id)
+>       ch1 = get_epub_chapter_content(self.db, epub_id, chapter_id=meta["chapters"][0]["id"])
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+..\tests\test_phase4_reader.py:419: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+db = <database.LibraryDatabase object at 0x00000187D3C53560>, document_id = 5
+chapter_id = 1, section_identifier = None
+
+    def get_epub_chapter_content(
+        db: LibraryDatabase,
+        document_id: int,
+        chapter_id: int | None = None,
+        section_identifier: str | None = None,
+    ) -> dict[str, Any]:
+        """Load and sanitize ONLY the requested chapter from the EPUB ZIP archive."""
+        doc_dict, abs_path, missing_err = _resolve_document_path(db, document_id)
+        if str(doc_dict.get("format")) != "EPUB":
+            raise ValueError("Dokumen yang diminta bukan berformat EPUB.")
+        if abs_path is None:
+            raise FileNotFoundError(missing_err or "Berkas EPUB tidak ditemukan di disk.")
+    
+        with db.connect() as conn:
+            db_chapters = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, title, subchapter_title, section_order, section_identifier
+                    FROM chapters
+                    WHERE document_id = ?
+                    ORDER BY section_order ASC, id ASC
+                    """,
+                    (document_id,),
+                ).fetchall()
+            ]
+    
+        target_ch: dict[str, Any] | None = None
+        if chapter_id is not None:
+            target_ch = next((c for c in db_chapters if int(c["id"]) == int(chapter_id)), None)
+        if target_ch is None and section_identifier:
+            norm_sec = _safe_zip_member_path(section_identifier) or section_identifier
+            target_ch = next(
+                (c for c in db_chapters if str(c["section_identifier"]) == norm_sec), None
+            )
+        if target_ch is None and db_chapters:
+            target_ch = db_chapters[0]
+    
+        try:
+            with zipfile.ZipFile(abs_path, "r") as zf:
+                pkg = _parse_epub_package(zf)
+                names = pkg["valid_members"]
+                sec_id = (
+                    str(target_ch["section_identifier"])
+                    if target_ch
+                    else (section_identifier or (pkg["spine"][0]["section_identifier"] if pkg["spine"] else ""))
+                )
+                safe_sec = _safe_zip_member_path(sec_id)
+                if not safe_sec or safe_sec not in names:
+>                   raise FileNotFoundError(f"Bagian EPUB tidak ditemukan di dalam arsip: {sec_id}")
+E                   FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+
+reader_service.py:873: FileNotFoundError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmpq5cf20py\Perpustakaan\Arsip\Dokumen Rusak.pdf
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 96, in <lambda>
+    fake_fitz.open = lambda p: FakeDoc(str(p))
+                               ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 79, in __init__
+    raise ValueError("Invalid PDF header")
+ValueError: Invalid PDF header
+___ Phase4ReaderTests.test_13_epub_sanitizer_blocks_xss_and_external_links ____
+
+self = <test_phase4_reader.Phase4ReaderTests testMethod=test_13_epub_sanitizer_blocks_xss_and_external_links>
+
+    def test_13_epub_sanitizer_blocks_xss_and_external_links(self) -> None:
+        epub_id = self.doc_ids["Panduan EPUB Aman.epub"]
+>       ch1 = get_epub_chapter_content(self.db, epub_id)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+..\tests\test_phase4_reader.py:429: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+db = <database.LibraryDatabase object at 0x00000187D3C8B320>, document_id = 5
+chapter_id = None, section_identifier = None
+
+    def get_epub_chapter_content(
+        db: LibraryDatabase,
+        document_id: int,
+        chapter_id: int | None = None,
+        section_identifier: str | None = None,
+    ) -> dict[str, Any]:
+        """Load and sanitize ONLY the requested chapter from the EPUB ZIP archive."""
+        doc_dict, abs_path, missing_err = _resolve_document_path(db, document_id)
+        if str(doc_dict.get("format")) != "EPUB":
+            raise ValueError("Dokumen yang diminta bukan berformat EPUB.")
+        if abs_path is None:
+            raise FileNotFoundError(missing_err or "Berkas EPUB tidak ditemukan di disk.")
+    
+        with db.connect() as conn:
+            db_chapters = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, title, subchapter_title, section_order, section_identifier
+                    FROM chapters
+                    WHERE document_id = ?
+                    ORDER BY section_order ASC, id ASC
+                    """,
+                    (document_id,),
+                ).fetchall()
+            ]
+    
+        target_ch: dict[str, Any] | None = None
+        if chapter_id is not None:
+            target_ch = next((c for c in db_chapters if int(c["id"]) == int(chapter_id)), None)
+        if target_ch is None and section_identifier:
+            norm_sec = _safe_zip_member_path(section_identifier) or section_identifier
+            target_ch = next(
+                (c for c in db_chapters if str(c["section_identifier"]) == norm_sec), None
+            )
+        if target_ch is None and db_chapters:
+            target_ch = db_chapters[0]
+    
+        try:
+            with zipfile.ZipFile(abs_path, "r") as zf:
+                pkg = _parse_epub_package(zf)
+                names = pkg["valid_members"]
+                sec_id = (
+                    str(target_ch["section_identifier"])
+                    if target_ch
+                    else (section_identifier or (pkg["spine"][0]["section_identifier"] if pkg["spine"] else ""))
+                )
+                safe_sec = _safe_zip_member_path(sec_id)
+                if not safe_sec or safe_sec not in names:
+>                   raise FileNotFoundError(f"Bagian EPUB tidak ditemukan di dalam arsip: {sec_id}")
+E                   FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+
+reader_service.py:873: FileNotFoundError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmpft7rtc_t\Perpustakaan\Arsip\Dokumen Rusak.pdf
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 96, in <lambda>
+    fake_fitz.open = lambda p: FakeDoc(str(p))
+                               ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 79, in __init__
+    raise ValueError("Invalid PDF header")
+ValueError: Invalid PDF header
+________ Phase4ReaderTests.test_16_search_within_epub_across_chapters _________
+
+self = <test_phase4_reader.Phase4ReaderTests testMethod=test_16_search_within_epub_across_chapters>
+
+    def test_16_search_within_epub_across_chapters(self) -> None:
+        epub_id = self.doc_ids["Panduan EPUB Aman.epub"]
+        res = search_within_epub(self.db, epub_id, "DOMPurify")
+        self.assertGreaterEqual(res["total_occurrences"], 1)
+        self.assertEqual(len(res["matches"]), 1)
+>       self.assertEqual(res["matches"][0]["section_identifier"], "OEBPS/Text/chapter_2.xhtml")
+E       AssertionError: 'Text/chapter_2.xhtml' != 'OEBPS/Text/chapter_2.xhtml'
+E       - Text/chapter_2.xhtml
+E       + OEBPS/Text/chapter_2.xhtml
+E       ? ++++++
+
+..\tests\test_phase4_reader.py:519: AssertionError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmp8dtm3235\Perpustakaan\Arsip\Dokumen Rusak.pdf
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 96, in <lambda>
+    fake_fitz.open = lambda p: FakeDoc(str(p))
+                               ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 79, in __init__
+    raise ValueError("Invalid PDF header")
+ValueError: Invalid PDF header
+______ Phase4ReaderTests.test_20_schema_v5_idempotent_migration_from_v4 _______
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpkh_47ctd'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x00000187D3AC6A20>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpkh_47ctd\\legacy_v4.db'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:633: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_phase4_reader.Phase4ReaderTests testMethod=test_20_schema_v5_idempotent_migration_from_v4>
+
+    def tearDown(self) -> None:
+>       self.tmp_dir.cleanup()
+
+..\tests\test_phase4_reader.py:211: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:954: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:934: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpkh_47ctd\\legacy_v4.db'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        if isinstance(exc, PermissionError):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpkh_47ctd\\legacy_v4.db'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:909: PermissionError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmpkh_47ctd\Perpustakaan\Arsip\Dokumen Rusak.pdf
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 96, in <lambda>
+    fake_fitz.open = lambda p: FakeDoc(str(p))
+                               ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 79, in __init__
+    raise ValueError("Invalid PDF header")
+ValueError: Invalid PDF header
+_____ Phase4ReaderTests.test_22_large_epub_single_chapter_memory_bounded ______
+
+self = <test_phase4_reader.Phase4ReaderTests testMethod=test_22_large_epub_single_chapter_memory_bounded>
+
+    def test_22_large_epub_single_chapter_memory_bounded(self) -> None:
+        big_epub = self.lib_dir / "Buku" / "Kompendium 30 Bab.epub"
+        chapters = [
+            (f"Bab {i + 1}", f"Subbab {i + 1}.1", f"Materi bab {i + 1} " + ("uraian panjang " * 2500))
+            for i in range(30)
+        ]
+        create_epub_file(big_epub, "Kompendium 30 Bab", "Tim Penulis", chapters)
+        with patch.dict(sys.modules, {"fitz": _install_fake_fitz_module(self.page_map)}):
+            self.indexer.index_folder(self.lib_dir)
+    
+        ids = self._map_doc_ids()
+        big_epub_id = ids["Kompendium 30 Bab.epub"]
+>       ch15 = get_epub_chapter_content(
+            self.db, big_epub_id, section_identifier="OEBPS/Text/chapter_15.xhtml"
+        )
+
+..\tests\test_phase4_reader.py:715: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+db = <database.LibraryDatabase object at 0x00000187D3C88200>, document_id = 7
+chapter_id = None, section_identifier = 'OEBPS/Text/chapter_15.xhtml'
+
+    def get_epub_chapter_content(
+        db: LibraryDatabase,
+        document_id: int,
+        chapter_id: int | None = None,
+        section_identifier: str | None = None,
+    ) -> dict[str, Any]:
+        """Load and sanitize ONLY the requested chapter from the EPUB ZIP archive."""
+        doc_dict, abs_path, missing_err = _resolve_document_path(db, document_id)
+        if str(doc_dict.get("format")) != "EPUB":
+            raise ValueError("Dokumen yang diminta bukan berformat EPUB.")
+        if abs_path is None:
+            raise FileNotFoundError(missing_err or "Berkas EPUB tidak ditemukan di disk.")
+    
+        with db.connect() as conn:
+            db_chapters = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, title, subchapter_title, section_order, section_identifier
+                    FROM chapters
+                    WHERE document_id = ?
+                    ORDER BY section_order ASC, id ASC
+                    """,
+                    (document_id,),
+                ).fetchall()
+            ]
+    
+        target_ch: dict[str, Any] | None = None
+        if chapter_id is not None:
+            target_ch = next((c for c in db_chapters if int(c["id"]) == int(chapter_id)), None)
+        if target_ch is None and section_identifier:
+            norm_sec = _safe_zip_member_path(section_identifier) or section_identifier
+            target_ch = next(
+                (c for c in db_chapters if str(c["section_identifier"]) == norm_sec), None
+            )
+        if target_ch is None and db_chapters:
+            target_ch = db_chapters[0]
+    
+        try:
+            with zipfile.ZipFile(abs_path, "r") as zf:
+                pkg = _parse_epub_package(zf)
+                names = pkg["valid_members"]
+                sec_id = (
+                    str(target_ch["section_identifier"])
+                    if target_ch
+                    else (section_identifier or (pkg["spine"][0]["section_identifier"] if pkg["spine"] else ""))
+                )
+                safe_sec = _safe_zip_member_path(sec_id)
+                if not safe_sec or safe_sec not in names:
+>                   raise FileNotFoundError(f"Bagian EPUB tidak ditemukan di dalam arsip: {sec_id}")
+E                   FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+
+reader_service.py:873: FileNotFoundError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmp53a0f6v7\Perpustakaan\Arsip\Dokumen Rusak.pdf
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 96, in <lambda>
+    fake_fitz.open = lambda p: FakeDoc(str(p))
+                               ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 79, in __init__
+    raise ValueError("Invalid PDF header")
+ValueError: Invalid PDF header
+_ Phase4ReaderTests.test_24_windows_cp1252_safe_json_stdio_dispatch_all_phase4_actions _
+
+self = <test_phase4_reader.Phase4ReaderTests testMethod=test_24_windows_cp1252_safe_json_stdio_dispatch_all_phase4_actions>
+
+    def test_24_windows_cp1252_safe_json_stdio_dispatch_all_phase4_actions(self) -> None:
+        manager = LibraryManager(self.db)
+        epub_id = self.doc_ids["Panduan EPUB Aman.epub"]
+        pdf_id = self.doc_ids["Komunikasi Organisasi.pdf"]
+    
+        commands = [
+            {"action": "get_pdf_file_info", "document_id": pdf_id},
+            {"action": "read_pdf_byte_range", "document_id": pdf_id, "offset": 0, "length": 32},
+            {"action": "get_pdf_page_text", "document_id": pdf_id, "page_number": 2},
+            {"action": "search_within_pdf", "document_id": pdf_id, "query": "komunikasi"},
+            {"action": "get_epub_metadata_and_toc", "document_id": epub_id},
+            {"action": "get_epub_chapter_content", "document_id": epub_id},
+            {"action": "get_epub_resource", "document_id": epub_id, "resource_path": "OEBPS/Images/cover.png"},
+            {"action": "search_within_epub", "document_id": epub_id, "query": "DOMPurify"},
+            {"action": "add_bookmark", "document_id": pdf_id, "label": "Simbol \u2014 Panah \u2192 Unicode \u2713", "page_number": 1},
+            {"action": "list_bookmarks", "document_id": pdf_id},
+            {"action": "add_note", "document_id": epub_id, "note_text": "Catatan \u201ckutipan\u201d Unicode \u2014 \u2713", "quoted_text": "bebas pelacakan"},
+            {"action": "list_notes", "document_id": epub_id},
+            {"action": "upsert_reading_history", "document_id": pdf_id, "last_page": 2},
+            {"action": "get_reading_history", "document_id": pdf_id},
+            {"action": "get_last_opened_document"},
+            {"action": "save_reader_settings", "settings": {"theme": "sepia"}},
+            {"action": "get_reader_settings", "document_id": epub_id},
+            {"action": "reset_document_reader_settings", "document_id": epub_id},
+        ]
+    
+        for idx, cmd in enumerate(commands, start=1):
+            cmd["requestId"] = f"req-{idx}"
+>           resp = handle_command(cmd, self.db, self.indexer, manager)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+..\tests\test_phase4_reader.py:770: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+main.py:358: in handle_command
+    get_epub_chapter_content(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+db = <database.LibraryDatabase object at 0x00000187D3CAC860>, document_id = 5
+chapter_id = None, section_identifier = None
+
+    def get_epub_chapter_content(
+        db: LibraryDatabase,
+        document_id: int,
+        chapter_id: int | None = None,
+        section_identifier: str | None = None,
+    ) -> dict[str, Any]:
+        """Load and sanitize ONLY the requested chapter from the EPUB ZIP archive."""
+        doc_dict, abs_path, missing_err = _resolve_document_path(db, document_id)
+        if str(doc_dict.get("format")) != "EPUB":
+            raise ValueError("Dokumen yang diminta bukan berformat EPUB.")
+        if abs_path is None:
+            raise FileNotFoundError(missing_err or "Berkas EPUB tidak ditemukan di disk.")
+    
+        with db.connect() as conn:
+            db_chapters = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT id, title, subchapter_title, section_order, section_identifier
+                    FROM chapters
+                    WHERE document_id = ?
+                    ORDER BY section_order ASC, id ASC
+                    """,
+                    (document_id,),
+                ).fetchall()
+            ]
+    
+        target_ch: dict[str, Any] | None = None
+        if chapter_id is not None:
+            target_ch = next((c for c in db_chapters if int(c["id"]) == int(chapter_id)), None)
+        if target_ch is None and section_identifier:
+            norm_sec = _safe_zip_member_path(section_identifier) or section_identifier
+            target_ch = next(
+                (c for c in db_chapters if str(c["section_identifier"]) == norm_sec), None
+            )
+        if target_ch is None and db_chapters:
+            target_ch = db_chapters[0]
+    
+        try:
+            with zipfile.ZipFile(abs_path, "r") as zf:
+                pkg = _parse_epub_package(zf)
+                names = pkg["valid_members"]
+                sec_id = (
+                    str(target_ch["section_identifier"])
+                    if target_ch
+                    else (section_identifier or (pkg["spine"][0]["section_identifier"] if pkg["spine"] else ""))
+                )
+                safe_sec = _safe_zip_member_path(sec_id)
+                if not safe_sec or safe_sec not in names:
+>                   raise FileNotFoundError(f"Bagian EPUB tidak ditemukan di dalam arsip: {sec_id}")
+E                   FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+
+reader_service.py:873: FileNotFoundError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmp5bab9i2h\Perpustakaan\Arsip\Dokumen Rusak.pdf
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 96, in <lambda>
+    fake_fitz.open = lambda p: FakeDoc(str(p))
+                               ^^^^^^^^^^^^^^^
+  File "D:\a\pdf-browser\pdf-browser\tests\test_phase4_reader.py", line 79, in __init__
+    raise ValueError("Invalid PDF header")
+ValueError: Invalid PDF header
+=========================== short test summary info ===========================
+FAILED ..\tests\test_phase4_reader.py::Phase4ReaderTests::test_11_stream_single_epub_chapter_with_cfi_and_subchapter - FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+FAILED ..\tests\test_phase4_reader.py::Phase4ReaderTests::test_12_epub_chapter_prev_next_and_anchor_rewrites - FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+FAILED ..\tests\test_phase4_reader.py::Phase4ReaderTests::test_13_epub_sanitizer_blocks_xss_and_external_links - FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+FAILED ..\tests\test_phase4_reader.py::Phase4ReaderTests::test_16_search_within_epub_across_chapters - AssertionError: 'Text/chapter_2.xhtml' != 'OEBPS/Text/chapter_2.xhtml'
+- Text/chapter_2.xhtml
++ OEBPS/Text/chapter_2.xhtml
+? ++++++
+FAILED ..\tests\test_phase4_reader.py::Phase4ReaderTests::test_20_schema_v5_idempotent_migration_from_v4 - PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpkh_47ctd\\legacy_v4.db'
+FAILED ..\tests\test_phase4_reader.py::Phase4ReaderTests::test_22_large_epub_single_chapter_memory_bounded - FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+FAILED ..\tests\test_phase4_reader.py::Phase4ReaderTests::test_24_windows_cp1252_safe_json_stdio_dispatch_all_phase4_actions - FileNotFoundError: Bagian EPUB tidak ditemukan di dalam arsip: Text/chapter_1.xhtml
+======================== 7 failed, 52 passed in 45.60s ========================
+Error: Process completed with exit code 1.

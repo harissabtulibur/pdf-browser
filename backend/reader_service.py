@@ -693,6 +693,7 @@ def _parse_epub_package(zf: zipfile.ZipFile) -> dict[str, Any]:
     return {
         "title": title,
         "author": author,
+        "opf_dir": opf_dir,
         "cover_href": cover_href,
         "spine": spine_items,
         "toc": toc_entries,
@@ -768,7 +769,15 @@ def get_epub_metadata_and_toc(db: LibraryDatabase, document_id: int) -> dict[str
             "toc": [],
         }
 
-    by_section = {str(ch["section_identifier"]): ch for ch in db_chapters}
+    opf_dir = str(pkg.get("opf_dir") or "")
+    by_section: dict[str, dict[str, Any]] = {}
+    for ch in db_chapters:
+        sec_key = str(ch["section_identifier"])
+        by_section[sec_key] = ch
+        if opf_dir:
+            resolved_key = _safe_zip_member_path(sec_key, opf_dir)
+            if resolved_key and resolved_key not in by_section:
+                by_section[resolved_key] = ch
     chapters_out: list[dict[str, Any]] = []
     if db_chapters:
         for idx, ch in enumerate(db_chapters):
@@ -856,19 +865,35 @@ def get_epub_chapter_content(
         target_ch = next(
             (c for c in db_chapters if str(c["section_identifier"]) == norm_sec), None
         )
-    if target_ch is None and db_chapters:
-        target_ch = db_chapters[0]
 
     try:
         with zipfile.ZipFile(abs_path, "r") as zf:
             pkg = _parse_epub_package(zf)
             names = pkg["valid_members"]
+            opf_dir = str(pkg.get("opf_dir") or "")
+            if target_ch is None and section_identifier:
+                norm_sec = _safe_zip_member_path(section_identifier) or section_identifier
+                target_ch = next(
+                    (
+                        c
+                        for c in db_chapters
+                        if opf_dir
+                        and _safe_zip_member_path(str(c["section_identifier"]), opf_dir) == norm_sec
+                    ),
+                    None,
+                )
+            if target_ch is None and db_chapters:
+                target_ch = db_chapters[0]
             sec_id = (
                 str(target_ch["section_identifier"])
                 if target_ch
                 else (section_identifier or (pkg["spine"][0]["section_identifier"] if pkg["spine"] else ""))
             )
             safe_sec = _safe_zip_member_path(sec_id)
+            if (not safe_sec or safe_sec not in names) and opf_dir:
+                alt_sec = _safe_zip_member_path(sec_id, opf_dir)
+                if alt_sec and alt_sec in names:
+                    safe_sec = alt_sec
             if not safe_sec or safe_sec not in names:
                 raise FileNotFoundError(f"Bagian EPUB tidak ditemukan di dalam arsip: {sec_id}")
             raw_html = zf.read(safe_sec).decode("utf-8", errors="replace")

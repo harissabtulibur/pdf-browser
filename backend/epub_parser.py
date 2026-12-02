@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from posixpath import dirname, join, normpath
+from urllib.parse import unquote
 
 from models.schemas import ChapterSection, IndexingStatus
 
@@ -198,6 +199,39 @@ def _extract_with_stdlib_zip(path: Path) -> EpubExtractionReport:
         )
 
 
+def _inspect_epub_zip_layout(path: Path) -> tuple[str, set[str]]:
+    """Return (opf_dir, zip_member_names) from container.xml without parsing HTML."""
+    with zipfile.ZipFile(path, "r") as zf:
+        names = set(zf.namelist())
+        opf_dir = ""
+        if "META-INF/container.xml" in names:
+            try:
+                container_root = ET.fromstring(zf.read("META-INF/container.xml"))
+                rootfile_el = container_root.find(".//{*}rootfile")
+                if rootfile_el is not None and rootfile_el.attrib.get("full-path"):
+                    opf_path = normpath(
+                        unquote(rootfile_el.attrib["full-path"]).strip().replace("\\", "/").lstrip("/")
+                    )
+                    opf_dir = dirname(opf_path)
+            except ET.ParseError:
+                opf_dir = ""
+    return opf_dir, names
+
+
+def _resolve_epub_zip_member(raw_href: str, opf_dir: str, zip_names: set[str]) -> str:
+    """Resolve an OPF/EbookLib item path to its canonical POSIX ZIP member path."""
+    cleaned = unquote(raw_href or "").strip().replace("\\", "/").lstrip("/")
+    norm_item = normpath(cleaned) if cleaned else ""
+    if norm_item and norm_item in zip_names:
+        return norm_item
+    if opf_dir and norm_item:
+        candidate = normpath(join(opf_dir, norm_item))
+        if not candidate.startswith("..") and candidate in zip_names:
+            return candidate
+        return candidate
+    return norm_item
+
+
 def extract_epub(file_path: str | Path) -> EpubExtractionReport:
     """Extract EPUB metadata, TOC hierarchy, and HTML chapter text safely."""
     path = Path(file_path)
@@ -220,6 +254,7 @@ def extract_epub(file_path: str | Path) -> EpubExtractionReport:
         return _extract_with_stdlib_zip(path)
 
     try:
+        opf_dir, zip_names = _inspect_epub_zip_layout(path)
         book = epub.read_epub(str(path))
         title_meta = book.get_metadata("DC", "title")
         author_meta = book.get_metadata("DC", "creator")
@@ -245,7 +280,10 @@ def extract_epub(file_path: str | Path) -> EpubExtractionReport:
                 tag.decompose()
 
             item_name = item.get_name()
-            toc_title, toc_sub = toc_map.get(item_name, (None, None))
+            section_identifier = _resolve_epub_zip_member(item_name, opf_dir, zip_names)
+            toc_title, toc_sub = toc_map.get(
+                item_name, toc_map.get(section_identifier, (None, None))
+            )
             heading = soup.find(["h1", "h2"])
             subheading = soup.find("h3")
             section_title = toc_title or (heading.get_text(" ", strip=True) if heading else item_name)
@@ -262,7 +300,7 @@ def extract_epub(file_path: str | Path) -> EpubExtractionReport:
                     title=section_title or f"Bagian {order}",
                     subchapter_title=sub_title,
                     section_order=order,
-                    section_identifier=item_name,
+                    section_identifier=section_identifier,
                     text_content=text_content,
                 )
             )

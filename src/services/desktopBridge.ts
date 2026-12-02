@@ -1,6 +1,10 @@
 export interface UolDesktopBridge {
   isDesktop: boolean;
-  selectFolder: () => Promise<string | null>;
+  getRuntimeInfo?: () => Promise<{ appVersion: string; userDataPath: string; dbPath: string }>;
+  selectFolder: (title?: string) => Promise<string | null>;
+  selectDocumentFile?: () => Promise<string | null>;
+  selectExportZipPath?: () => Promise<string | null>;
+  selectImportZipFile?: () => Promise<string | null>;
   invokeBackend: (payload: Record<string, unknown>) => Promise<unknown>;
   scanFolder?: (folderPath: string) => Promise<unknown>;
   getDocuments?: (filters?: Record<string, unknown>) => Promise<unknown>;
@@ -26,13 +30,22 @@ export interface UolDesktopBridge {
   getValidationReport?: () => Promise<unknown>;
   exportUnindexedCsv?: () => Promise<unknown>;
   search?: (queryPayload: Record<string, unknown>) => Promise<unknown>;
-  selectDocumentFile?: () => Promise<string | null>;
   getSearchFacets?: () => Promise<unknown>;
   getSearchHistory?: (limit?: number) => Promise<unknown>;
   recordSearchHistory?: (query: string, resultCount: number) => Promise<unknown>;
   deleteSearchHistoryItem?: (historyId: number) => Promise<unknown>;
   clearSearchHistory?: () => Promise<unknown>;
   relocateDocument?: (documentId: number, newFilePath: string) => Promise<unknown>;
+  exportLibrary?: (payload: Record<string, unknown>) => Promise<unknown>;
+  startExportAsync?: (payload: Record<string, unknown>) => Promise<unknown>;
+  getExportProgress?: () => Promise<unknown>;
+  cancelExport?: () => Promise<unknown>;
+  validateImport?: (packagePath: string, verifyHashes?: boolean) => Promise<unknown>;
+  executeImport?: (payload: Record<string, unknown>) => Promise<unknown>;
+  startImportAsync?: (payload: Record<string, unknown>) => Promise<unknown>;
+  getImportProgress?: () => Promise<unknown>;
+  cancelImport?: () => Promise<unknown>;
+  rebuildFtsIndex?: () => Promise<unknown>;
   resetDatabase?: () => Promise<unknown>;
   optimizeDatabase?: () => Promise<unknown>;
   getPdfFileInfo?: (documentId: number) => Promise<unknown>;
@@ -71,9 +84,20 @@ export function isElectronDesktop(): boolean {
   return Boolean(typeof window !== 'undefined' && window.uolDesktop?.isDesktop);
 }
 
-export async function selectDesktopFolder(): Promise<string | null> {
+export async function getDesktopRuntimeInfo(): Promise<{
+  appVersion: string;
+  userDataPath: string;
+  dbPath: string;
+} | null> {
+  if (window.uolDesktop?.getRuntimeInfo) {
+    return window.uolDesktop.getRuntimeInfo();
+  }
+  return null;
+}
+
+export async function selectDesktopFolder(title?: string): Promise<string | null> {
   if (window.uolDesktop?.selectFolder) {
-    return window.uolDesktop.selectFolder();
+    return window.uolDesktop.selectFolder(title);
   }
   return null;
 }
@@ -81,6 +105,20 @@ export async function selectDesktopFolder(): Promise<string | null> {
 export async function selectDesktopDocumentFile(): Promise<string | null> {
   if (window.uolDesktop?.selectDocumentFile) {
     return window.uolDesktop.selectDocumentFile();
+  }
+  return null;
+}
+
+export async function selectDesktopExportZipPath(): Promise<string | null> {
+  if (window.uolDesktop?.selectExportZipPath) {
+    return window.uolDesktop.selectExportZipPath();
+  }
+  return null;
+}
+
+export async function selectDesktopImportZipFile(): Promise<string | null> {
+  if (window.uolDesktop?.selectImportZipFile) {
+    return window.uolDesktop.selectImportZipFile();
   }
   return null;
 }

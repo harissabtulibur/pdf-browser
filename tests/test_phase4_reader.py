@@ -3,6 +3,7 @@ bookmarks, notes, reading history, scoped settings, large-file memory bounds, an
 """
 from __future__ import annotations
 
+from contextlib import closing
 import base64
 import json
 import sqlite3
@@ -597,7 +598,7 @@ class Phase4ReaderTests(unittest.TestCase):
 
     def test_20_schema_v5_idempotent_migration_from_v4(self) -> None:
         v4_db_path = self.root / "legacy_v4.db"
-        with sqlite3.connect(v4_db_path) as conn:
+        with closing(sqlite3.connect(v4_db_path)) as conn:
             conn.executescript(
                 """
                 CREATE TABLE schema_version (
@@ -659,6 +660,7 @@ class Phase4ReaderTests(unittest.TestCase):
                 INSERT INTO bookmarks (document_id, page_number, label) VALUES (1, 5, 'Bookmark Lama');
                 """
             )
+            conn.commit()
         migrated = LibraryDatabase(v4_db_path)
         migrated.initialize()
         migrated.initialize()  # Must be idempotent

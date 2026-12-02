@@ -9,8 +9,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 from database import CURRENT_SCHEMA_VERSION, LibraryDatabase
-from exporter import export_library_package
-from importer import validate_library_package
+from exporter import LibraryExporter, export_library_package
+from importer import LibraryImporter, execute_library_import, validate_library_package
 from indexer import LibraryIndexer
 from library_manager import LibraryManager
 from ocr_engine import (
@@ -91,6 +91,8 @@ def handle_command(
     db: LibraryDatabase,
     indexer: LibraryIndexer,
     manager: LibraryManager,
+    exporter: LibraryExporter | None = None,
+    importer: LibraryImporter | None = None,
 ) -> dict:
     action = payload.get("action")
     request_id = payload.get("requestId")
@@ -285,19 +287,116 @@ def handle_command(
         return ok(relocated)
 
     if action == "export_library":
-        src_root = payload.get("source_documents_root")
-        target_dir = payload.get("export_target_dir")
-        if not isinstance(src_root, str) or not isinstance(target_dir, str):
-            return err("Parameter source_documents_root dan export_target_dir wajib diisi.")
-        out_dir = export_library_package(db, src_root, target_dir)
-        return ok({"export_path": str(out_dir)})
+        src_root = str(payload.get("source_documents_root") or db.get_setting("active_library_root", "")).strip()
+        target_dir = payload.get("export_target_dir") or ""
+        zip_path = payload.get("zip_file_path")
+        export_format = str(payload.get("export_format", "folder")).lower()
+        folder_prefix = str(payload.get("folder_prefix", "") or "")
+        if not src_root:
+            return err("Folder koleksi sumber belum ditentukan.")
+        if export_format == "folder" and (not isinstance(target_dir, str) or not target_dir.strip()):
+            return err("Parameter export_target_dir wajib diisi untuk format folder.")
+        if export_format == "zip" and not (
+            (isinstance(zip_path, str) and zip_path.strip())
+            or (isinstance(target_dir, str) and target_dir.strip())
+        ):
+            return err("Lokasi berkas ZIP tujuan wajib dipilih.")
+        resolved_target_dir = target_dir if isinstance(target_dir, str) and target_dir.strip() else str(Path(str(zip_path)).parent)
+        out_path = export_library_package(
+            db,
+            src_root,
+            resolved_target_dir,
+            export_format=export_format,
+            folder_prefix=folder_prefix,
+            zip_file_path=zip_path,
+        )
+        return ok({"export_path": str(out_path), "export_format": export_format})
+
+    if action == "start_export_async":
+        active_exporter = exporter or LibraryExporter(db)
+        src_root = str(payload.get("source_documents_root") or db.get_setting("active_library_root", "")).strip()
+        target_dir = payload.get("export_target_dir") or ""
+        zip_path = payload.get("zip_file_path")
+        export_format = str(payload.get("export_format", "folder")).lower()
+        folder_prefix = str(payload.get("folder_prefix", "") or "")
+        if not src_root:
+            return err("Folder koleksi sumber belum ditentukan.")
+        resolved_target_dir = (
+            target_dir
+            if isinstance(target_dir, str) and target_dir.strip()
+            else (str(Path(str(zip_path)).parent) if zip_path else "")
+        )
+        if not resolved_target_dir:
+            return err("Lokasi tujuan ekspor wajib dipilih.")
+        prog = active_exporter.start_async(
+            src_root,
+            resolved_target_dir,
+            export_format=export_format,
+            folder_prefix=folder_prefix,
+            zip_file_path=zip_path,
+        )
+        return ok(asdict(prog))
+
+    if action == "get_export_progress":
+        active_exporter = exporter or LibraryExporter(db)
+        return ok(asdict(active_exporter.get_progress()))
+
+    if action == "cancel_export":
+        active_exporter = exporter or LibraryExporter(db)
+        return ok(asdict(active_exporter.request_cancel()))
 
     if action == "validate_import":
-        pkg_dir = payload.get("package_dir")
-        if not isinstance(pkg_dir, str):
-            return err("Parameter package_dir wajib diisi.")
-        report = validate_library_package(pkg_dir)
+        pkg_path = payload.get("package_path") or payload.get("package_dir")
+        if not isinstance(pkg_path, str) or not pkg_path.strip():
+            return err("Parameter package_path atau package_dir wajib diisi.")
+        report = validate_library_package(
+            pkg_path,
+            verify_hashes=bool(payload.get("verify_hashes", True)),
+            active_db=db,
+        )
         return ok(asdict(report))
+
+    if action == "execute_import":
+        pkg_path = payload.get("package_path") or payload.get("package_dir")
+        if not isinstance(pkg_path, str) or not pkg_path.strip():
+            return err("Parameter package_path wajib diisi.")
+        mode = str(payload.get("mode", "new_library"))
+        target_docs = payload.get("target_documents_dir")
+        prog = execute_library_import(
+            db,
+            pkg_path,
+            mode=mode,
+            target_documents_dir=target_docs,
+            verify_hashes=bool(payload.get("verify_hashes", True)),
+        )
+        return ok(asdict(prog))
+
+    if action == "start_import_async":
+        active_importer = importer or LibraryImporter(db)
+        pkg_path = payload.get("package_path") or payload.get("package_dir")
+        if not isinstance(pkg_path, str) or not pkg_path.strip():
+            return err("Parameter package_path wajib diisi.")
+        mode = str(payload.get("mode", "new_library"))
+        target_docs = payload.get("target_documents_dir")
+        prog = active_importer.start_async(
+            pkg_path,
+            mode=mode,
+            target_documents_dir=target_docs,
+            verify_hashes=bool(payload.get("verify_hashes", True)),
+        )
+        return ok(asdict(prog))
+
+    if action == "get_import_progress":
+        active_importer = importer or LibraryImporter(db)
+        return ok(asdict(active_importer.get_progress()))
+
+    if action == "cancel_import":
+        active_importer = importer or LibraryImporter(db)
+        return ok(asdict(active_importer.request_cancel()))
+
+    if action == "rebuild_fts_index":
+        counts = db.rebuild_fts_indexes()
+        return ok({"rebuilt": True, **counts})
 
     if action == "reset_database":
         if not indexer.stop_and_reset(timeout_seconds=5.0):
@@ -514,6 +613,8 @@ def main() -> None:
     db.initialize()
     indexer = LibraryIndexer(db)
     manager = LibraryManager(db)
+    exporter = LibraryExporter(db)
+    importer = LibraryImporter(db)
 
     for line in sys.stdin:
         line = line.strip()
@@ -525,7 +626,7 @@ def main() -> None:
             if not isinstance(request, dict):
                 raise ValueError("Payload harus berupa objek JSON.")
             req_id = request.get("requestId")
-            response = handle_command(request, db, indexer, manager)
+            response = handle_command(request, db, indexer, manager, exporter, importer)
         except Exception as exc:
             response = {"ok": False, "requestId": req_id, "error": str(exc)}
         sys.stdout.write(_serialize_json_line(response) + "\n")

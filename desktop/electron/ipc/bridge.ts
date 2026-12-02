@@ -1,4 +1,4 @@
-import { ipcMain, dialog, BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
@@ -11,9 +11,10 @@ const pendingRequests = new Map<
   { resolve: (value: unknown) => void; reject: (reason?: unknown) => void }
 >();
 
-// Strict allowlist of user-selected folder roots & files to prevent arbitrary filesystem reads
+// Strict allowlist of user-selected folder roots, files, and save destinations
 const authorizedRoots = new Set<string>();
 const authorizedFiles = new Set<string>();
+const authorizedSaveFiles = new Set<string>();
 
 const ALLOWED_ACTIONS = new Set([
   'ping',
@@ -48,7 +49,15 @@ const ALLOWED_ACTIONS = new Set([
   'clear_search_history',
   'relocate_document',
   'export_library',
+  'start_export_async',
+  'get_export_progress',
+  'cancel_export',
   'validate_import',
+  'execute_import',
+  'start_import_async',
+  'get_import_progress',
+  'cancel_import',
+  'rebuild_fts_index',
   'reset_database',
   'optimize_database',
   'get_pdf_file_info',
@@ -82,6 +91,24 @@ function isWithinAuthorizedRoot(candidatePath: string): boolean {
     }
     for (const root of authorizedRoots) {
       if (resolved === root || resolved.startsWith(root + path.sep)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isAuthorizedSaveTarget(candidatePath: string): boolean {
+  try {
+    const resolved = path.resolve(candidatePath);
+    if (authorizedSaveFiles.has(resolved)) {
+      return true;
+    }
+    const parentResolved = fs.realpathSync(path.dirname(resolved));
+    for (const root of authorizedRoots) {
+      if (parentResolved === root || parentResolved.startsWith(root + path.sep)) {
         return true;
       }
     }
@@ -164,12 +191,13 @@ function invokePython(payload: Record<string, unknown>): Promise<unknown> {
     return Promise.reject(new Error(`Aksi IPC ditolak: ${String(action)}`));
   }
 
-  // Enforce authorized directory restriction for filesystem paths
   for (const pathKey of [
     'folder_path',
     'source_documents_root',
     'export_target_dir',
+    'target_documents_dir',
     'package_dir',
+    'package_path',
     'new_file_path',
   ]) {
     const val = payload[pathKey];
@@ -182,6 +210,15 @@ function invokePython(payload: Record<string, unknown>): Promise<unknown> {
     }
   }
 
+  const zipTarget = payload.zip_file_path;
+  if (zipTarget !== undefined && zipTarget !== null && zipTarget !== '') {
+    if (typeof zipTarget !== 'string' || !isAuthorizedSaveTarget(zipTarget)) {
+      return Promise.reject(
+        new Error('Lokasi berkas ZIP tujuan ditolak: pilih terlebih dahulu melalui dialog sistem.'),
+      );
+    }
+  }
+
   const requestId = ++requestCounter;
   return new Promise((resolve, reject) => {
     pendingRequests.set(requestId, { resolve, reject });
@@ -189,11 +226,21 @@ function invokePython(payload: Record<string, unknown>): Promise<unknown> {
   });
 }
 
-export function registerIpcHandlers(mainWindow: BrowserWindow): void {
-  ipcMain.handle('dialog:selectFolder', async () => {
+export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): void {
+  ipcMain.handle('app:getRuntimeInfo', async () => ({
+    appVersion: app.getVersion(),
+    userDataPath: app.getPath('userData'),
+    dbPath,
+  }));
+
+  ipcMain.handle('dialog:selectFolder', async (_event, customTitle?: unknown) => {
+    const title =
+      typeof customTitle === 'string' && customTitle.trim()
+        ? customTitle.trim().slice(0, 120)
+        : 'Pilih Folder Koleksi Dokumen';
     const result = await dialog.showOpenDialog(mainWindow, {
-      properties: ['openDirectory'],
-      title: 'Pilih Folder Koleksi Dokumen',
+      properties: ['openDirectory', 'createDirectory'],
+      title,
     });
     if (result.canceled || result.filePaths.length === 0) {
       return null;
@@ -208,6 +255,34 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
       properties: ['openFile'],
       title: 'Pilih Lokasi Berkas Pengganti',
       filters: [{ name: 'Dokumen PDF & EPUB', extensions: ['pdf', 'epub'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    const chosen = fs.realpathSync(path.resolve(result.filePaths[0]));
+    authorizedFiles.add(chosen);
+    return chosen;
+  });
+
+  ipcMain.handle('dialog:selectExportZipPath', async () => {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Simpan Paket Ekspor ZIP Perpustakaan',
+      defaultPath: 'UniversalOfflineLibrary_Export.zip',
+      filters: [{ name: 'Arsip ZIP Perpustakaan', extensions: ['zip'] }],
+    });
+    if (result.canceled || !result.filePath) {
+      return null;
+    }
+    const resolved = path.resolve(result.filePath);
+    authorizedSaveFiles.add(resolved);
+    return resolved;
+  });
+
+  ipcMain.handle('dialog:selectImportZipFile', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      title: 'Pilih Berkas ZIP Paket Perpustakaan',
+      filters: [{ name: 'Arsip ZIP Perpustakaan', extensions: ['zip'] }],
     });
     if (result.canceled || result.filePaths.length === 0) {
       return null;
