@@ -1,6 +1,5 @@
 name: Build Windows Installer
 
-
 on:
   push:
     branches: [ main ]
@@ -27,73 +26,179 @@ jobs:
           python-version: '3.12'
 
       - name: Install frontend dependencies
-        run: npm install --legacy-peer-deps
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "package-lock.json") {
+            npm ci --legacy-peer-deps
+          } else {
+            npm install --legacy-peer-deps
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "Gagal menginstal dependensi frontend (npm exit code $LASTEXITCODE)."
+          }
 
       - name: Type-check frontend
-        run: npm run lint
-
-      - name: Build React renderer for Electron
-        run: npx --no-install vite build --base=./
-
-      - name: Copy built renderer into desktop/renderer/dist
-        run: |
-          node -e "const fs = require('fs'); fs.mkdirSync('desktop/renderer/dist', { recursive: true }); fs.cpSync('dist', 'desktop/renderer/dist', { recursive: true, force: true });"
-
-      - name: Prepare bundled Tesseract OCR (v5.5.0.20241111 + tessdata_fast 4.1.0)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/prepare_ocr_bundle.ps1
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm run lint
+          if ($LASTEXITCODE -ne 0) {
+            throw "Pemeriksaan TypeScript frontend gagal (npm run lint exit code $LASTEXITCODE)."
+          }
 
-      - name: Upgrade pip
-        working-directory: backend
-        run: python -m pip install --upgrade pip
+      - name: Build frontend renderer for Electron
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm run build:renderer
+          if ($LASTEXITCODE -ne 0) {
+            throw "Build frontend gagal (npm run build:renderer exit code $LASTEXITCODE)."
+          }
+          if (-not (Test-Path "dist/index.html")) {
+            throw "Output build frontend tidak ditemukan: dist/index.html."
+          }
 
-      - name: Install Python dependencies
-        working-directory: backend
-        run: pip install -r requirements.txt
+      - name: Stage built renderer into desktop/renderer/dist
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "desktop/renderer/dist") {
+            Remove-Item -Recurse -Force "desktop/renderer/dist"
+          }
+          New-Item -ItemType Directory -Force -Path "desktop/renderer/dist" | Out-Null
+          Copy-Item -Path "dist/*" -Destination "desktop/renderer/dist" -Recurse -Force
+          if (-not (Test-Path "desktop/renderer/dist/index.html")) {
+            throw "Gagal menyalin hasil build frontend ke desktop/renderer/dist."
+          }
 
-      - name: Run Python unit tests including bundled OCR tests (pytest)
+      - name: Prepare bundled Tesseract OCR (tesseract.exe, DLLs, ind+eng+osd tessdata)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File installer/prepare_ocr_bundle.ps1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Gagal menyiapkan bundel Tesseract OCR Windows (exit code $LASTEXITCODE)."
+          }
+
+      - name: Install Python backend dependencies
         working-directory: backend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) {
+            throw "Gagal memperbarui pip (exit code $LASTEXITCODE)."
+          }
+          if (-not (Test-Path "requirements.txt")) {
+            throw "File backend/requirements.txt tidak ditemukan."
+          }
+          pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) {
+            throw "Gagal menginstal dependensi Python dari backend/requirements.txt (exit code $LASTEXITCODE)."
+          }
+
+      - name: Run Python backend & OCR bundling tests (pytest)
+        working-directory: backend
+        shell: pwsh
         env:
           UOL_OCR_DIR: ${{ github.workspace }}\resources\ocr
           UOL_TESSDATA_DIR: ${{ github.workspace }}\resources\ocr\tessdata
           TESSDATA_PREFIX: ${{ github.workspace }}\resources\ocr\tessdata
-        run: pytest ../tests -v
-
-      - name: Bundle Python backend with PyInstaller
-        working-directory: backend
         run: |
-          pyinstaller --onefile --noconsole --paths . --add-data "../database;database" `
-            --hidden-import=sqlite3 --hidden-import=fitz --hidden-import=pytesseract `
-            --hidden-import=PIL --hidden-import=ebooklib --hidden-import=bs4 `
-            --hidden-import=lxml --hidden-import=exporter --hidden-import=importer `
-            --hidden-import=reader_service --hidden-import=ocr_engine `
-            --hidden-import=library_manager --hidden-import=scanner `
-            --hidden-import=search --hidden-import=indexer `
-            --hidden-import=pdf_parser --hidden-import=epub_parser `
-            --name uol-backend main.py
+          $ErrorActionPreference = "Stop"
+          pytest ../tests -v
+          if ($LASTEXITCODE -ne 0) {
+            throw "Pengujian backend Python / OCR gagal (pytest exit code $LASTEXITCODE)."
+          }
 
-      - name: Verify bundled backend executable
+      - name: Build Python backend executable with PyInstaller
+        working-directory: backend
         shell: pwsh
         run: |
-          if (-not (Test-Path "backend/dist/uol-backend.exe")) {
+          $ErrorActionPreference = "Stop"
+          pyinstaller --clean --noconfirm --onefile --noconsole `
+            --paths . `
+            --add-data "../database;database" `
+            --hidden-import=sqlite3 `
+            --hidden-import=database `
+            --hidden-import=models `
+            --hidden-import=models.schemas `
+            --hidden-import=fitz `
+            --hidden-import=pymupdf `
+            --hidden-import=pytesseract `
+            --hidden-import=PIL `
+            --hidden-import=PIL.Image `
+            --hidden-import=PIL.ImageOps `
+            --hidden-import=ebooklib `
+            --hidden-import=bs4 `
+            --hidden-import=lxml `
+            --hidden-import=lxml.etree `
+            --hidden-import=lxml._elementpath `
+            --hidden-import=exporter `
+            --hidden-import=importer `
+            --hidden-import=reader_service `
+            --hidden-import=ocr_engine `
+            --hidden-import=library_manager `
+            --hidden-import=scanner `
+            --hidden-import=search `
+            --hidden-import=indexer `
+            --hidden-import=pdf_parser `
+            --hidden-import=epub_parser `
+            --name uol-backend `
+            main.py
+          if ($LASTEXITCODE -ne 0) {
+            throw "PyInstaller gagal membundel backend Python (exit code $LASTEXITCODE)."
+          }
+          if (-not (Test-Path "dist/uol-backend.exe")) {
             throw "Bundle backend gagal: backend/dist/uol-backend.exe tidak ditemukan."
           }
 
-      - name: Install Electron dependencies
+      - name: Install Electron dependencies & compile main process
         working-directory: desktop
-        run: npm install
-
-      - name: Compile Electron TypeScript
-        working-directory: desktop
-        run: npm run compile:electron
-
-      - name: Build Windows NSIS installer
-        working-directory: desktop
-        run: npm run package:win
-
-      - name: Verify NSIS installer and bundled OCR payload
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "package-lock.json") {
+            npm ci
+          } else {
+            npm install
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "Gagal menginstal dependensi Electron di desktop/ (exit code $LASTEXITCODE)."
+          }
+          npm run compile:electron
+          if ($LASTEXITCODE -ne 0) {
+            throw "Kompilasi TypeScript Electron gagal (npm run compile:electron exit code $LASTEXITCODE)."
+          }
+          if (-not (Test-Path "dist-electron/main.js")) {
+            throw "Output kompilasi Electron tidak ditemukan: desktop/dist-electron/main.js."
+          }
+
+      - name: Ensure no private database or user documents exist before packaging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $forbidden = Get-ChildItem -Path @("database", "resources", "desktop/renderer/dist") -Recurse -File -Include *.db,*.db-wal,*.db-shm,*.pdf,*.epub -ErrorAction SilentlyContinue
+          if ($forbidden) {
+            $paths = ($forbidden | ForEach-Object { $_.FullName }) -join "`n"
+            throw "Ditemukan berkas database/dokumen pribadi di folder build yang tidak boleh ikut dipaketkan:`n$paths"
+          }
+
+      - name: Build Windows NSIS installer with electron-builder
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm run package:win
+          if ($LASTEXITCODE -ne 0) {
+            throw "electron-builder gagal membuat installer Windows (exit code $LASTEXITCODE)."
+          }
+
+      - name: Verify NSIS installer, bundled backend, OCR payload, and cleanliness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
           $exe = "installer/dist/UniversalOfflineLibrary-Setup.exe"
           if (-not (Test-Path $exe)) {
             throw "Installer gagal dibuat: $exe tidak ditemukan."
@@ -103,8 +208,15 @@ jobs:
             throw "Ukuran installer tidak wajar ($($item.Length) bytes)."
           }
 
-          $unpackedOcr = "installer/dist/win-unpacked/resources/ocr"
+          $unpackedRoot = "installer/dist/win-unpacked"
+          $unpackedBackend = "$unpackedRoot/resources/backend/uol-backend.exe"
+          $unpackedSchema = "$unpackedRoot/resources/database/schema.sql"
+          $unpackedOcr = "$unpackedRoot/resources/ocr"
+
           $reqFiles = @(
+            "$unpackedRoot/Universal Offline Library.exe",
+            $unpackedBackend,
+            $unpackedSchema,
             "$unpackedOcr/tesseract.exe",
             "$unpackedOcr/tessdata/ind.traineddata",
             "$unpackedOcr/tessdata/eng.traineddata",
@@ -112,20 +224,78 @@ jobs:
           )
           foreach ($f in $reqFiles) {
             if (-not (Test-Path $f)) {
-              throw "Komponen OCR tidak ditemukan di paket installer (win-unpacked): $f"
+              throw "Komponen wajib tidak ditemukan di paket installer (win-unpacked): $f"
             }
           }
+
           $dlls = Get-ChildItem -Path "$unpackedOcr/dll" -Filter "*.dll" -ErrorAction SilentlyContinue
           if (-not $dlls -or $dlls.Count -eq 0) {
             throw "Direktori DLL OCR di dalam paket installer kosong: $unpackedOcr/dll"
           }
 
-          $env:PATH = (Resolve-Path "$unpackedOcr/dll").Path + ";" + (Resolve-Path $unpackedOcr).Path + ";$env:SystemRoot\System32;$env:SystemRoot"
+          $leakedUserFiles = Get-ChildItem -Path $unpackedRoot -Recurse -File -Include *.db,*.db-wal,*.db-shm,*.pdf,*.epub -ErrorAction SilentlyContinue
+          if ($leakedUserFiles) {
+            $paths = ($leakedUserFiles | ForEach-Object { $_.FullName }) -join "`n"
+            throw "Berkas database atau dokumen pribadi ditemukan di paket installer:`n$paths"
+          }
+
+          # Smoke-test frozen uol-backend.exe in the exact installed layout without global PATH
+          $tempDb = Join-Path $env:TEMP "uol_smoke_$([guid]::NewGuid().ToString('N')).db"
+          $stderrLog = Join-Path $env:TEMP "uol_smoke_$([guid]::NewGuid().ToString('N')).log"
+          $origPath = $env:PATH
+          $origOcrDir = $env:UOL_OCR_DIR
+          $origTessDir = $env:UOL_TESSDATA_DIR
+          $origTessPrefix = $env:TESSDATA_PREFIX
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            Remove-Item Env:UOL_OCR_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:UOL_TESSDATA_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:TESSDATA_PREFIX -ErrorAction SilentlyContinue
+
+            $rpcInput = @(
+              '{"action":"ping","requestId":1}',
+              '{"action":"get_ocr_capabilities","requestId":2}'
+            ) -join "`n"
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $stdoutLines = @($rpcInput | & (Resolve-Path $unpackedBackend).Path --db $tempDb 2> $stderrLog)
+            $backendExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+
+            $stderrText = if (Test-Path $stderrLog) { Get-Content $stderrLog -Raw } else { "" }
+            if ($backendExit -ne 0) {
+              throw "Smoke test uol-backend.exe gagal (exit code $backendExit):`nSTDOUT:`n$($stdoutLines -join "`n")`nSTDERR:`n$stderrText"
+            }
+            $jsonLines = $stdoutLines | Where-Object { $_ -match '^\{' }
+            if (-not ($jsonLines | Where-Object { $_ -match '"requestId":\s*1' -and $_ -match '"ok":\s*true' })) {
+              throw "uol-backend.exe gagal merespons ping:`nSTDOUT:`n$($stdoutLines -join "`n")`nSTDERR:`n$stderrText"
+            }
+            if (-not ($jsonLines | Where-Object { $_ -match '"requestId":\s*2' -and $_ -match '"ready":\s*true' })) {
+              throw "uol-backend.exe gagal mendeteksi bundel OCR terinstal (ind+eng):`nSTDOUT:`n$($stdoutLines -join "`n")`nSTDERR:`n$stderrText"
+            }
+          } finally {
+            $env:PATH = $origPath
+            if ($null -ne $origOcrDir) { $env:UOL_OCR_DIR = $origOcrDir }
+            if ($null -ne $origTessDir) { $env:UOL_TESSDATA_DIR = $origTessDir }
+            if ($null -ne $origTessPrefix) { $env:TESSDATA_PREFIX = $origTessPrefix }
+            Remove-Item -Force "$tempDb*" -ErrorAction SilentlyContinue
+            Remove-Item -Force $stderrLog -ErrorAction SilentlyContinue
+          }
+
+          $env:PATH = (Resolve-Path "$unpackedOcr/dll").Path + ";" + (Resolve-Path "$unpackedOcr").Path + ";$env:SystemRoot\System32;$env:SystemRoot"
           $env:TESSDATA_PREFIX = (Resolve-Path "$unpackedOcr/tessdata").Path
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
           $ver = & "$unpackedOcr/tesseract.exe" --version 2>&1 | Out-String
+          $verExit = $LASTEXITCODE
           $langs = & "$unpackedOcr/tesseract.exe" --tessdata-dir "$unpackedOcr/tessdata" --list-langs 2>&1 | Out-String
-          if ($langs -notmatch "(?m)^\s*ind\s*$" -or $langs -notmatch "(?m)^\s*eng\s*$") {
-            throw "Verifikasi bahasa pada paket win-unpacked gagal!`n$langs"
+          $langsExit = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($verExit -ne 0) {
+            throw "Verifikasi tesseract.exe --version gagal (exit code $verExit):`n$ver"
+          }
+          if ($langsExit -ne 0 -or $langs -notmatch "(?m)^\s*ind\s*$" -or $langs -notmatch "(?m)^\s*eng\s*$") {
+            throw "Verifikasi bahasa pada paket win-unpacked gagal (exit code $langsExit)!`n$langs"
           }
 
           $installerMb = [math]::Round($item.Length / 1MB, 2)
@@ -136,6 +306,7 @@ jobs:
             @(
               "### Universal Offline Library — Windows Build Summary"
               "- **Installer**: ``UniversalOfflineLibrary-Setup.exe`` (**$installerMb MB**)"
+              "- **Bundled Backend**: ``resources/backend/uol-backend.exe`` (smoke-tested)"
               "- **Bundled OCR Payload**: **$ocrMb MB** ($($dlls.Count) DLLs in ``resources/ocr/dll``)"
               "- **Tesseract Version**: ``$($ver.Trim().Split("`n")[0])``"
               "- **Bundled Languages**: ``ind``, ``eng``, ``osd`` (``tessdata_fast 4.1.0``)"
@@ -145,6 +316,6 @@ jobs:
       - name: Upload Windows Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UniversalOfflineLibrary-Windows-Setup
+          name: UniversalOfflineLibrary-Windows
           path: installer/dist/UniversalOfflineLibrary-Setup.exe
           if-no-files-found: error
