@@ -33,6 +33,7 @@ export default function App() {
     bookmarks,
     notes,
     history,
+    lastOpenedDocument,
     searchHistory,
     searchAuthors,
     activities,
@@ -59,8 +60,12 @@ export default function App() {
     addBookmark,
     removeBookmark,
     addNote,
+    updateNote,
     removeNote,
     recordReadingHistory,
+    getReaderSettingsForDocument,
+    saveReaderSettingsScope,
+    resetDocumentReaderSettings,
     registerLocalPreviewFiles,
     logActivity,
   } = useLibraryState();
@@ -184,6 +189,8 @@ export default function App() {
               onNavigate={setActiveNav}
               onOpenExportModal={() => setExportModalOpen(true)}
               onFilesSelected={handleFilesSelected}
+              lastOpenedDocument={lastOpenedDocument}
+              onOpenReader={handleOpenReader}
               onResetDatabase={async () => {
                 const res = await resetDatabase();
                 showToast(res.message);
@@ -298,6 +305,7 @@ export default function App() {
               notes={notes}
               documents={documents}
               onAddNote={addNote}
+              onUpdateNote={updateNote}
               onRemoveNote={removeNote}
               onOpenReader={handleOpenReader}
             />
@@ -351,12 +359,21 @@ export default function App() {
       <DocumentReaderModal
         target={readerTarget}
         document={activeReaderDoc}
+        isDesktopMode={isDesktopMode}
         settings={settings}
-        onUpdateSettings={setSettings}
+        bookmarks={bookmarks}
+        notes={notes}
+        history={history}
         onClose={() => setReaderTarget(null)}
         onAddBookmark={addBookmark}
+        onRemoveBookmark={removeBookmark}
         onAddNote={addNote}
+        onUpdateNote={updateNote}
+        onRemoveNote={removeNote}
         onRecordHistory={recordReadingHistory}
+        getReaderSettingsForDocument={getReaderSettingsForDocument}
+        saveReaderSettingsScope={saveReaderSettingsScope}
+        resetDocumentReaderSettings={resetDocumentReaderSettings}
         onRelocateDocument={relocateMissingDocument}
       />
     </div>

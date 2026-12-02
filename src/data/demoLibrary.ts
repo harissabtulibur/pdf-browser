@@ -94,7 +94,7 @@ export const DEMO_DOCUMENTS: LibraryDocument[] = [
         plainText:
           'Hakikat komunikasi berakar pada kebutuhan manusia untuk bekerja sama dan membangun pengertian bersama. Bahasa menjadi simbol utama dalam menyampaikan pikiran secara terstruktur.',
         htmlContent:
-          '<h2>Bab 1: Hakikat Komunikasi</h2><h3>1.1 Definisi dan Ruang Lingkup</h3><p>Hakikat komunikasi berakar pada kebutuhan manusia untuk bekerja sama dan membangun pengertian bersama. Bahasa menjadi simbol utama dalam menyampaikan pikiran secara terstruktur.</p><p>Dalam kajian ilmu sosial, efektivitas komunikasi diukur dari kesesuaian makna yang diterima dengan maksud awal pengirim pesan.</p>',
+          '<h2 id="bab-1">Bab 1: Hakikat Komunikasi</h2><h3 id="sub-1-1">1.1 Definisi dan Ruang Lingkup</h3><p>Hakikat komunikasi berakar pada kebutuhan manusia untuk bekerja sama dan membangun pengertian bersama. Bahasa menjadi simbol utama dalam menyampaikan pikiran secara terstruktur.</p><p>Lihat juga <a href="#ringkasan-unsur">Tabel Unsur Komunikasi</a> atau lanjut ke <a href="#bab-2" data-epub-href="Text/bab2.xhtml">Bab 2</a>.</p><blockquote id="kutipan-inti">&ldquo;Efektivitas komunikasi diukur dari kesesuaian makna yang diterima dengan maksud awal pengirim pesan.&rdquo;</blockquote><table id="ringkasan-unsur"><thead><tr><th>Unsur</th><th>Peran Utama</th></tr></thead><tbody><tr><td>Komunikator</td><td>Sumber gagasan dan penyusun pesan</td></tr><tr><td>Media</td><td>Saluran penyampaian simbol verbal maupun nonverbal</td></tr><tr><td>Umpan Balik</td><td>Respons balik untuk memvalidasi kesamaan makna</td></tr></tbody></table>',
       },
       {
         id: 'doc-2-ch2',
@@ -105,7 +105,7 @@ export const DEMO_DOCUMENTS: LibraryDocument[] = [
         plainText:
           'Isyarat nonverbal seperti ekspresi wajah, postur tubuh, kontak mata, dan intonasi sering memperkuat atau bahkan mengubah makna kata-kata yang diucapkan.',
         htmlContent:
-          '<h2>Bab 2: Komunikasi Verbal &amp; Nonverbal</h2><h3>2.1 Bahasa Tubuh dan Intonasi</h3><p>Isyarat nonverbal seperti ekspresi wajah, postur tubuh, kontak mata, dan intonasi sering memperkuat atau bahkan mengubah makna kata-kata yang diucapkan.</p>',
+          '<h2 id="bab-2">Bab 2: Komunikasi Verbal &amp; Nonverbal</h2><h3>2.1 Bahasa Tubuh dan Intonasi</h3><p>Isyarat nonverbal seperti ekspresi wajah, postur tubuh, kontak mata, dan intonasi sering memperkuat atau bahkan mengubah makna kata-kata yang diucapkan.</p>',
       },
       {
         id: 'doc-2-ch3',
@@ -781,6 +781,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   readerFontSize: 17,
   readerLineHeight: 1.7,
   readerMargin: 48,
+  readerWidth: 'medium',
+  readerMode: 'scroll',
+  pdfViewMode: 'single',
+  pdfZoomMode: 'width',
+  pdfZoomPercent: 100,
   libraryRootPath: 'D:\\MyLibrary',
   databasePath: 'C:\\Users\\Pengguna\\AppData\\Roaming\\UniversalOfflineLibrary\\library.db',
   parallelWorkers: 1,

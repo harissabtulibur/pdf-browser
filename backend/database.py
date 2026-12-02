@@ -10,7 +10,7 @@ from typing import Iterator
 
 logger = logging.getLogger("uol.database")
 
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 
 def _resolve_default_schema_dir() -> Path:
@@ -295,6 +295,51 @@ class LibraryDatabase:
             """
         )
 
+    def _upgrade_to_v5(self, conn: sqlite3.Connection) -> None:
+        """Idempotently add Phase 4 reader columns and reader_settings without touching user data."""
+        if self._table_exists(conn, "bookmarks"):
+            self._ensure_column(conn, "bookmarks", "section_identifier", "TEXT")
+            self._ensure_column(conn, "bookmarks", "anchor_id", "TEXT")
+            self._ensure_column(conn, "bookmarks", "cfi_locator", "TEXT")
+            self._ensure_column(conn, "bookmarks", "excerpt", "TEXT")
+
+        if self._table_exists(conn, "notes"):
+            self._ensure_column(conn, "notes", "section_identifier", "TEXT")
+            self._ensure_column(conn, "notes", "anchor_id", "TEXT")
+            self._ensure_column(conn, "notes", "cfi_locator", "TEXT")
+            self._ensure_column(conn, "notes", "highlight_color", "TEXT DEFAULT 'amber'")
+
+        if self._table_exists(conn, "reading_history"):
+            self._ensure_column(conn, "reading_history", "last_section_identifier", "TEXT")
+            self._ensure_column(conn, "reading_history", "last_anchor_id", "TEXT")
+            self._ensure_column(conn, "reading_history", "last_cfi_locator", "TEXT")
+            self._ensure_column(conn, "reading_history", "last_chapter_title", "TEXT")
+            self._ensure_column(conn, "reading_history", "last_excerpt", "TEXT")
+            self._ensure_column(conn, "reading_history", "scroll_position", "REAL NOT NULL DEFAULT 0.0")
+
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS reader_settings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL UNIQUE DEFAULT 'global',
+                document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE,
+                theme TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('light', 'sepia', 'dark')),
+                font_family TEXT NOT NULL DEFAULT 'serif' CHECK (font_family IN ('serif', 'sans', 'mono')),
+                font_size INTEGER NOT NULL DEFAULT 17,
+                line_height REAL NOT NULL DEFAULT 1.7,
+                page_margin INTEGER NOT NULL DEFAULT 48,
+                reading_width TEXT NOT NULL DEFAULT 'medium' CHECK (reading_width IN ('narrow', 'medium', 'wide')),
+                reading_mode TEXT NOT NULL DEFAULT 'scroll' CHECK (reading_mode IN ('scroll', 'paginated')),
+                pdf_zoom_mode TEXT NOT NULL DEFAULT 'width' CHECK (pdf_zoom_mode IN ('width', 'page', 'custom')),
+                pdf_zoom_percent INTEGER NOT NULL DEFAULT 100,
+                pdf_view_mode TEXT NOT NULL DEFAULT 'single' CHECK (pdf_view_mode IN ('single', 'scroll')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_reader_settings_document_id ON reader_settings(document_id);
+            INSERT OR IGNORE INTO reader_settings (scope, document_id) VALUES ('global', NULL);
+            """
+        )
+
     def initialize(self) -> int:
         """Open existing library.db (or create if absent) and apply pending migrations."""
         schema_file = self.schema_dir / "schema.sql"
@@ -311,6 +356,7 @@ class LibraryDatabase:
             else:
                 self._upgrade_to_v3(conn)
                 self._upgrade_to_v4(conn)
+                self._upgrade_to_v5(conn)
 
             applied_versions = {
                 row["version"]
@@ -331,6 +377,8 @@ class LibraryDatabase:
                                 self._upgrade_to_v3(conn)
                             elif ver_num == 4:
                                 self._upgrade_to_v4(conn)
+                            elif ver_num == 5:
+                                self._upgrade_to_v5(conn)
                             conn.executescript(migration_file.read_text(encoding="utf-8"))
 
             row = conn.execute("SELECT COALESCE(MAX(version), 0) AS ver FROM schema_version").fetchone()

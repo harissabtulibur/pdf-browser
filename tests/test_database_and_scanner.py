@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
-from database import LibraryDatabase
+from database import CURRENT_SCHEMA_VERSION, LibraryDatabase
 from importer import validate_library_package
 from indexer import chunk_text
 from scanner import compute_sha256, scan_library_folder
@@ -27,7 +27,7 @@ class DatabaseAndScannerTests(unittest.TestCase):
         db_path = self.tmp_path / "library.db"
         db = LibraryDatabase(db_path)
         version = db.initialize()
-        self.assertEqual(version, 4)
+        self.assertEqual(version, CURRENT_SCHEMA_VERSION)
 
         with db.connect() as conn:
             cur = conn.execute(

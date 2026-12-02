@@ -22,6 +22,8 @@ import {
   LibraryDocument,
   NavSection,
   OcrCapabilities,
+  ReaderTarget,
+  ReadingHistoryItem,
   ValidationReport,
 } from '../types/library';
 
@@ -47,6 +49,8 @@ interface DashboardPageProps {
   onOpenExportModal: () => void;
   onFilesSelected: (files: FileList) => void;
   onResetDatabase: () => Promise<{ ok: boolean; message: string }>;
+  lastOpenedDocument?: ReadingHistoryItem | null;
+  onOpenReader?: (target: ReaderTarget) => void;
 }
 
 export function DashboardPage({
@@ -71,6 +75,8 @@ export function DashboardPage({
   onOpenExportModal,
   onFilesSelected,
   onResetDatabase,
+  lastOpenedDocument,
+  onOpenReader,
 }: DashboardPageProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
@@ -309,6 +315,46 @@ export function DashboardPage({
               Batal
             </button>
           </div>
+        </div>
+      )}
+
+      {lastOpenedDocument && onOpenReader && (
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              LANJUTKAN MEMBACA DOKUMEN TERAKHIR · {lastOpenedDocument.format ?? 'DOKUMEN'} · PROGRES{' '}
+              {Math.round(lastOpenedDocument.progressPercent)}%
+            </div>
+            <div className="mt-0.5 truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {lastOpenedDocument.documentTitle}{' '}
+              <span className="font-normal text-slate-500 dark:text-slate-400">
+                {lastOpenedDocument.lastPage
+                  ? `— Halaman ${lastOpenedDocument.lastPage}`
+                  : lastOpenedDocument.lastChapterTitle
+                    ? `— ${lastOpenedDocument.lastChapterTitle}`
+                    : ''}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onOpenReader({
+                documentId: lastOpenedDocument.documentId,
+                pageNumber: lastOpenedDocument.lastPage,
+                chapterId: lastOpenedDocument.lastChapterId,
+                sectionIdentifier: lastOpenedDocument.lastSectionIdentifier,
+                anchorId: lastOpenedDocument.lastAnchorId,
+                cfiLocator: lastOpenedDocument.lastCfiLocator,
+                excerpt: lastOpenedDocument.lastExcerpt,
+                skipResumePrompt: true,
+              })
+            }
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold whitespace-nowrap text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>Buka Terakhir Dibaca</span>
+          </button>
         </div>
       )}
 

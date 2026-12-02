@@ -1,13 +1,24 @@
 import {
+  BookmarkItem,
   DocumentErrorItem,
+  EpubChapterPayload,
+  EpubInDocSearchResult,
+  EpubMetadataResponse,
   FolderNode,
   IndexingProgressSnapshot,
   IndexingStatus,
   JobStatus,
   LibraryDocument,
+  NoteItem,
   OcrCapabilities,
   OcrLanguage,
   OcrStatus,
+  PdfFileInfo,
+  PdfInDocSearchResult,
+  PdfPageContent,
+  ReaderSettingsConfig,
+  ReaderSettingsScopePayload,
+  ReadingHistoryItem,
   SearchFilters,
   SearchHistoryItem,
   SearchMatchType,
@@ -506,6 +517,685 @@ export const libraryBackendService = {
     callBackend('reset_database'),
 
   optimizeDatabase: (): Promise<{ optimized: boolean }> => callBackend('optimize_database'),
+
+  getPdfFileInfo: async (documentId: string): Promise<PdfFileInfo> => {
+    const raw = await callBackend<{
+      document_id: number;
+      title: string;
+      relative_path: string;
+      file_size: number;
+      total_pages: number;
+      extracted_pages: number;
+      ocr_pages: number;
+      indexing_status: IndexingStatus;
+      ocr_status: OcrStatus;
+      file_exists_on_disk: boolean;
+      has_searchable_text: boolean;
+      error: string | null;
+    }>('get_pdf_file_info', { document_id: Number(documentId) });
+    return {
+      documentId: String(raw.document_id),
+      title: raw.title,
+      relativePath: raw.relative_path,
+      fileSize: raw.file_size,
+      totalPages: raw.total_pages,
+      extractedPages: raw.extracted_pages,
+      ocrPages: raw.ocr_pages,
+      indexingStatus: raw.indexing_status,
+      ocrStatus: raw.ocr_status,
+      fileExistsOnDisk: raw.file_exists_on_disk,
+      hasSearchableText: raw.has_searchable_text,
+      error: raw.error,
+    };
+  },
+
+  readPdfByteRange: async (
+    documentId: string,
+    offset: number,
+    length: number,
+  ): Promise<{ bytesRead: number; fileSize: number; bytes: Uint8Array }> => {
+    const raw = await callBackend<{
+      bytes_read: number;
+      file_size: number;
+      data_base64: string;
+    }>('read_pdf_byte_range', {
+      document_id: Number(documentId),
+      offset,
+      length,
+    });
+    const binary = raw.data_base64 ? atob(raw.data_base64) : '';
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return {
+      bytesRead: raw.bytes_read,
+      fileSize: raw.file_size,
+      bytes,
+    };
+  },
+
+  getPdfPageText: async (documentId: string, pageNumber: number): Promise<PdfPageContent> => {
+    const raw = await callBackend<{
+      page_number: number;
+      extracted_text: string;
+      ocr_text?: string;
+      extraction_status: 'TEXT_OK' | 'LOW_TEXT' | 'NO_TEXT' | 'ERROR';
+      ocr_status?: 'NONE' | 'PENDING' | 'DONE' | 'FAILED' | 'SKIPPED';
+      error_message?: string | null;
+    }>('get_pdf_page_text', {
+      document_id: Number(documentId),
+      page_number: pageNumber,
+    });
+    return {
+      pageNumber: raw.page_number,
+      extractedText: raw.extracted_text ?? '',
+      ocrText: raw.ocr_text ?? '',
+      extractionStatus: raw.extraction_status,
+      ocrStatus: raw.ocr_status ?? 'NONE',
+      errorMessage: raw.error_message ?? null,
+    };
+  },
+
+  searchWithinPdf: async (documentId: string, query: string): Promise<PdfInDocSearchResult> => {
+    const raw = await callBackend<{
+      document_id: number;
+      searchable_available: boolean;
+      total_occurrences: number;
+      matches: Array<{
+        page_number: number;
+        match_count: number;
+        source_type: 'TEXT' | 'OCR';
+        snippet: string;
+      }>;
+      notice: string | null;
+    }>('search_within_pdf', { document_id: Number(documentId), query });
+    return {
+      documentId: String(raw.document_id),
+      searchableAvailable: raw.searchable_available,
+      totalOccurrences: raw.total_occurrences,
+      matches: (raw.matches ?? []).map((m) => ({
+        pageNumber: m.page_number,
+        matchCount: m.match_count,
+        sourceType: m.source_type,
+        snippet: m.snippet,
+      })),
+      notice: raw.notice,
+    };
+  },
+
+  getEpubMetadataAndToc: async (documentId: string): Promise<EpubMetadataResponse> => {
+    const raw = await callBackend<{
+      document_id: number;
+      title: string;
+      author: string;
+      file_exists_on_disk: boolean;
+      error: string | null;
+      cover_data_url: string | null;
+      chapters: Array<{
+        id: number;
+        title: string;
+        subchapter_title?: string | null;
+        section_order: number;
+        section_identifier: string;
+        spine_index?: number;
+      }>;
+      toc: Array<{
+        label: string;
+        section_identifier: string;
+        anchor_id: string | null;
+        depth: number;
+        chapter_id: number | null;
+      }>;
+    }>('get_epub_metadata_and_toc', { document_id: Number(documentId) });
+    return {
+      documentId: String(raw.document_id),
+      title: raw.title,
+      author: raw.author,
+      fileExistsOnDisk: raw.file_exists_on_disk,
+      error: raw.error,
+      coverDataUrl: raw.cover_data_url,
+      chapters: (raw.chapters ?? []).map((ch, i) => ({
+        id: String(ch.id),
+        title: ch.title,
+        subchapterTitle: ch.subchapter_title ?? null,
+        sectionOrder: ch.section_order,
+        sectionIdentifier: ch.section_identifier,
+        spineIndex: ch.spine_index ?? i + 1,
+      })),
+      toc: (raw.toc ?? []).map((t) => ({
+        label: t.label,
+        sectionIdentifier: t.section_identifier,
+        anchorId: t.anchor_id,
+        depth: t.depth ?? 0,
+        chapterId: t.chapter_id !== null ? String(t.chapter_id) : null,
+      })),
+    };
+  },
+
+  getEpubChapterContent: async (
+    documentId: string,
+    options: { chapterId?: string; sectionIdentifier?: string } = {},
+  ): Promise<EpubChapterPayload> => {
+    const raw = await callBackend<{
+      document_id: number;
+      chapter_id: number;
+      title: string;
+      subchapter_title?: string | null;
+      section_order: number;
+      section_identifier: string;
+      spine_index: number;
+      cfi_base: string;
+      anchors: string[];
+      html_content: string;
+      plain_text: string;
+    }>('get_epub_chapter_content', {
+      document_id: Number(documentId),
+      ...(options.chapterId ? { chapter_id: Number(options.chapterId) } : {}),
+      ...(options.sectionIdentifier ? { section_identifier: options.sectionIdentifier } : {}),
+    });
+    return {
+      documentId: String(raw.document_id),
+      chapterId: String(raw.chapter_id),
+      title: raw.title,
+      subchapterTitle: raw.subchapter_title ?? null,
+      sectionOrder: raw.section_order,
+      sectionIdentifier: raw.section_identifier,
+      spineIndex: raw.spine_index,
+      cfiBase: raw.cfi_base,
+      anchors: raw.anchors ?? [],
+      htmlContent: raw.html_content,
+      plainText: raw.plain_text,
+    };
+  },
+
+  getEpubResourceBlob: async (
+    documentId: string,
+    resourcePath: string,
+  ): Promise<{ mimeType: string; blob: Blob }> => {
+    const raw = await callBackend<{
+      resource_path: string;
+      mime_type: string;
+      data_base64: string;
+    }>('get_epub_resource', {
+      document_id: Number(documentId),
+      resource_path: resourcePath,
+    });
+    const binary = raw.data_base64 ? atob(raw.data_base64) : '';
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return {
+      mimeType: raw.mime_type,
+      blob: new Blob([bytes], { type: raw.mime_type }),
+    };
+  },
+
+  searchWithinEpub: async (documentId: string, query: string): Promise<EpubInDocSearchResult> => {
+    const raw = await callBackend<{
+      document_id: number;
+      total_occurrences: number;
+      matches: Array<{
+        chapter_id: number;
+        title: string;
+        subchapter_title?: string | null;
+        section_identifier: string;
+        match_count: number;
+        snippet: string;
+      }>;
+    }>('search_within_epub', { document_id: Number(documentId), query });
+    return {
+      documentId: String(raw.document_id),
+      totalOccurrences: raw.total_occurrences,
+      matches: (raw.matches ?? []).map((m) => ({
+        chapterId: String(m.chapter_id),
+        title: m.title,
+        subchapterTitle: m.subchapter_title ?? null,
+        sectionIdentifier: m.section_identifier,
+        matchCount: m.match_count,
+        snippet: m.snippet,
+      })),
+    };
+  },
+
+  listBookmarks: async (documentId?: string): Promise<BookmarkItem[]> => {
+    const raw = await callBackend<
+      Array<{
+        id: number;
+        document_id: number;
+        document_title: string;
+        format: 'PDF' | 'EPUB';
+        page_number?: number | null;
+        chapter_id?: number | null;
+        chapter_title?: string | null;
+        section_identifier?: string | null;
+        anchor_id?: string | null;
+        cfi_locator?: string | null;
+        excerpt?: string | null;
+        label: string;
+        created_at: string;
+      }>
+    >('list_bookmarks', documentId ? { document_id: Number(documentId) } : {});
+    return (raw ?? []).map((r) => ({
+      id: String(r.id),
+      documentId: String(r.document_id),
+      documentTitle: r.document_title,
+      format: r.format,
+      pageNumber: r.page_number ?? undefined,
+      chapterId: r.chapter_id ? String(r.chapter_id) : undefined,
+      chapterTitle: r.chapter_title ?? undefined,
+      sectionIdentifier: r.section_identifier ?? undefined,
+      anchorId: r.anchor_id ?? undefined,
+      cfiLocator: r.cfi_locator ?? undefined,
+      excerpt: r.excerpt ?? undefined,
+      label: r.label,
+      createdAt: r.created_at,
+    }));
+  },
+
+  addBookmark: async (
+    bm: Omit<BookmarkItem, 'id' | 'createdAt'>,
+  ): Promise<BookmarkItem> => {
+    const r = await callBackend<{
+      id: number;
+      document_id: number;
+      document_title: string;
+      format: 'PDF' | 'EPUB';
+      page_number?: number | null;
+      chapter_id?: number | null;
+      chapter_title?: string | null;
+      section_identifier?: string | null;
+      anchor_id?: string | null;
+      cfi_locator?: string | null;
+      excerpt?: string | null;
+      label: string;
+      created_at: string;
+    }>('add_bookmark', {
+      document_id: Number(bm.documentId),
+      label: bm.label,
+      page_number: bm.pageNumber ?? null,
+      chapter_id: bm.chapterId ? Number(bm.chapterId) : null,
+      section_identifier: bm.sectionIdentifier ?? null,
+      anchor_id: bm.anchorId ?? null,
+      cfi_locator: bm.cfiLocator ?? null,
+      excerpt: bm.excerpt ?? null,
+    });
+    return {
+      id: String(r.id),
+      documentId: String(r.document_id),
+      documentTitle: r.document_title,
+      format: r.format,
+      pageNumber: r.page_number ?? undefined,
+      chapterId: r.chapter_id ? String(r.chapter_id) : undefined,
+      chapterTitle: r.chapter_title ?? undefined,
+      sectionIdentifier: r.section_identifier ?? undefined,
+      anchorId: r.anchor_id ?? undefined,
+      cfiLocator: r.cfi_locator ?? undefined,
+      excerpt: r.excerpt ?? undefined,
+      label: r.label,
+      createdAt: r.created_at,
+    };
+  },
+
+  deleteBookmark: (bookmarkId: string): Promise<{ deleted_id: number }> =>
+    callBackend('delete_bookmark', { bookmark_id: Number(bookmarkId) }),
+
+  listNotes: async (documentId?: string): Promise<NoteItem[]> => {
+    const raw = await callBackend<
+      Array<{
+        id: number;
+        document_id: number;
+        document_title: string;
+        format: 'PDF' | 'EPUB';
+        page_number?: number | null;
+        chapter_id?: number | null;
+        chapter_title?: string | null;
+        section_identifier?: string | null;
+        anchor_id?: string | null;
+        cfi_locator?: string | null;
+        quoted_text: string;
+        note_text: string;
+        highlight_color?: string | null;
+        created_at: string;
+        updated_at?: string | null;
+      }>
+    >('list_notes', documentId ? { document_id: Number(documentId) } : {});
+    return (raw ?? []).map((r) => ({
+      id: String(r.id),
+      documentId: String(r.document_id),
+      documentTitle: r.document_title,
+      format: r.format,
+      pageNumber: r.page_number ?? undefined,
+      chapterId: r.chapter_id ? String(r.chapter_id) : undefined,
+      chapterTitle: r.chapter_title ?? undefined,
+      sectionIdentifier: r.section_identifier ?? undefined,
+      anchorId: r.anchor_id ?? undefined,
+      cfiLocator: r.cfi_locator ?? undefined,
+      quotedText: r.quoted_text ?? '',
+      noteText: r.note_text,
+      highlightColor: r.highlight_color ?? 'amber',
+      createdAt: r.created_at,
+      updatedAt: r.updated_at ?? undefined,
+    }));
+  },
+
+  addNote: async (note: Omit<NoteItem, 'id' | 'createdAt'>): Promise<NoteItem> => {
+    const r = await callBackend<{
+      id: number;
+      document_id: number;
+      document_title: string;
+      format: 'PDF' | 'EPUB';
+      page_number?: number | null;
+      chapter_id?: number | null;
+      chapter_title?: string | null;
+      section_identifier?: string | null;
+      anchor_id?: string | null;
+      cfi_locator?: string | null;
+      quoted_text: string;
+      note_text: string;
+      highlight_color?: string | null;
+      created_at: string;
+      updated_at?: string | null;
+    }>('add_note', {
+      document_id: Number(note.documentId),
+      note_text: note.noteText,
+      quoted_text: note.quotedText,
+      page_number: note.pageNumber ?? null,
+      chapter_id: note.chapterId ? Number(note.chapterId) : null,
+      section_identifier: note.sectionIdentifier ?? null,
+      anchor_id: note.anchorId ?? null,
+      cfi_locator: note.cfiLocator ?? null,
+      highlight_color: note.highlightColor ?? 'amber',
+    });
+    return {
+      id: String(r.id),
+      documentId: String(r.document_id),
+      documentTitle: r.document_title,
+      format: r.format,
+      pageNumber: r.page_number ?? undefined,
+      chapterId: r.chapter_id ? String(r.chapter_id) : undefined,
+      chapterTitle: r.chapter_title ?? undefined,
+      sectionIdentifier: r.section_identifier ?? undefined,
+      anchorId: r.anchor_id ?? undefined,
+      cfiLocator: r.cfi_locator ?? undefined,
+      quotedText: r.quoted_text ?? '',
+      noteText: r.note_text,
+      highlightColor: r.highlight_color ?? 'amber',
+      createdAt: r.created_at,
+      updatedAt: r.updated_at ?? undefined,
+    };
+  },
+
+  updateNote: async (
+    noteId: string,
+    noteText: string,
+    quotedText?: string,
+  ): Promise<NoteItem> => {
+    const r = await callBackend<{
+      id: number;
+      document_id: number;
+      document_title: string;
+      format: 'PDF' | 'EPUB';
+      page_number?: number | null;
+      chapter_id?: number | null;
+      chapter_title?: string | null;
+      section_identifier?: string | null;
+      anchor_id?: string | null;
+      cfi_locator?: string | null;
+      quoted_text: string;
+      note_text: string;
+      highlight_color?: string | null;
+      created_at: string;
+      updated_at?: string | null;
+    }>('update_note', {
+      note_id: Number(noteId),
+      note_text: noteText,
+      ...(quotedText !== undefined ? { quoted_text: quotedText } : {}),
+    });
+    return {
+      id: String(r.id),
+      documentId: String(r.document_id),
+      documentTitle: r.document_title,
+      format: r.format,
+      pageNumber: r.page_number ?? undefined,
+      chapterId: r.chapter_id ? String(r.chapter_id) : undefined,
+      chapterTitle: r.chapter_title ?? undefined,
+      sectionIdentifier: r.section_identifier ?? undefined,
+      anchorId: r.anchor_id ?? undefined,
+      cfiLocator: r.cfi_locator ?? undefined,
+      quotedText: r.quoted_text ?? '',
+      noteText: r.note_text,
+      highlightColor: r.highlight_color ?? 'amber',
+      createdAt: r.created_at,
+      updatedAt: r.updated_at ?? undefined,
+    };
+  },
+
+  deleteNote: (noteId: string): Promise<{ deleted_id: number }> =>
+    callBackend('delete_note', { note_id: Number(noteId) }),
+
+  getReadingHistory: async (documentId?: string): Promise<ReadingHistoryItem[]> => {
+    const raw = await callBackend<
+      Array<{
+        document_id: number;
+        document_title?: string;
+        format?: 'PDF' | 'EPUB';
+        last_page?: number | null;
+        last_chapter_id?: number | null;
+        last_chapter_title?: string | null;
+        last_section_identifier?: string | null;
+        last_anchor_id?: string | null;
+        last_cfi_locator?: string | null;
+        last_excerpt?: string | null;
+        scroll_position?: number;
+        progress_percent: number;
+        last_opened_at: string;
+      }>
+    >('get_reading_history', documentId ? { document_id: Number(documentId) } : {});
+    return (raw ?? []).map((r) => ({
+      documentId: String(r.document_id),
+      documentTitle: r.document_title,
+      format: r.format,
+      lastPage: r.last_page ?? undefined,
+      lastChapterId: r.last_chapter_id ? String(r.last_chapter_id) : undefined,
+      lastChapterTitle: r.last_chapter_title ?? undefined,
+      lastSectionIdentifier: r.last_section_identifier ?? undefined,
+      lastAnchorId: r.last_anchor_id ?? undefined,
+      lastCfiLocator: r.last_cfi_locator ?? undefined,
+      lastExcerpt: r.last_excerpt ?? undefined,
+      scrollPosition: r.scroll_position ?? 0,
+      progressPercent: Number(r.progress_percent ?? 0),
+      lastOpenedAt: r.last_opened_at,
+    }));
+  },
+
+  upsertReadingHistory: async (payload: {
+    documentId: string;
+    lastPage?: number;
+    lastChapterId?: string;
+    lastSectionIdentifier?: string;
+    lastAnchorId?: string;
+    lastCfiLocator?: string;
+    lastChapterTitle?: string;
+    lastExcerpt?: string;
+    scrollPosition?: number;
+    progressPercent?: number;
+  }): Promise<ReadingHistoryItem> => {
+    const r = await callBackend<{
+      document_id: number;
+      document_title?: string;
+      format?: 'PDF' | 'EPUB';
+      last_page?: number | null;
+      last_chapter_id?: number | null;
+      last_chapter_title?: string | null;
+      last_section_identifier?: string | null;
+      last_anchor_id?: string | null;
+      last_cfi_locator?: string | null;
+      last_excerpt?: string | null;
+      scroll_position?: number;
+      progress_percent: number;
+      last_opened_at: string;
+    }>('upsert_reading_history', {
+      document_id: Number(payload.documentId),
+      last_page: payload.lastPage ?? null,
+      last_chapter_id: payload.lastChapterId ? Number(payload.lastChapterId) : null,
+      last_section_identifier: payload.lastSectionIdentifier ?? null,
+      last_anchor_id: payload.lastAnchorId ?? null,
+      last_cfi_locator: payload.lastCfiLocator ?? null,
+      last_chapter_title: payload.lastChapterTitle ?? null,
+      last_excerpt: payload.lastExcerpt ?? null,
+      scroll_position: payload.scrollPosition ?? 0,
+      progress_percent: payload.progressPercent ?? null,
+    });
+    return {
+      documentId: String(r.document_id),
+      documentTitle: r.document_title,
+      format: r.format,
+      lastPage: r.last_page ?? undefined,
+      lastChapterId: r.last_chapter_id ? String(r.last_chapter_id) : undefined,
+      lastChapterTitle: r.last_chapter_title ?? undefined,
+      lastSectionIdentifier: r.last_section_identifier ?? undefined,
+      lastAnchorId: r.last_anchor_id ?? undefined,
+      lastCfiLocator: r.last_cfi_locator ?? undefined,
+      lastExcerpt: r.last_excerpt ?? undefined,
+      scrollPosition: r.scroll_position ?? 0,
+      progressPercent: Number(r.progress_percent ?? 0),
+      lastOpenedAt: r.last_opened_at,
+    };
+  },
+
+  getLastOpenedDocument: async (): Promise<ReadingHistoryItem | null> => {
+    const r = await callBackend<{
+      document_id: number;
+      document_title?: string;
+      format?: 'PDF' | 'EPUB';
+      last_page?: number | null;
+      last_chapter_id?: number | null;
+      last_chapter_title?: string | null;
+      last_section_identifier?: string | null;
+      last_anchor_id?: string | null;
+      last_cfi_locator?: string | null;
+      last_excerpt?: string | null;
+      scroll_position?: number;
+      progress_percent?: number;
+      last_opened_at?: string;
+    } | null>('get_last_opened_document');
+    if (!r) return null;
+    return {
+      documentId: String(r.document_id),
+      documentTitle: r.document_title,
+      format: r.format,
+      lastPage: r.last_page ?? undefined,
+      lastChapterId: r.last_chapter_id ? String(r.last_chapter_id) : undefined,
+      lastChapterTitle: r.last_chapter_title ?? undefined,
+      lastSectionIdentifier: r.last_section_identifier ?? undefined,
+      lastAnchorId: r.last_anchor_id ?? undefined,
+      lastCfiLocator: r.last_cfi_locator ?? undefined,
+      lastExcerpt: r.last_excerpt ?? undefined,
+      scrollPosition: r.scroll_position ?? 0,
+      progressPercent: Number(r.progress_percent ?? 0),
+      lastOpenedAt: r.last_opened_at ?? new Date().toISOString(),
+    };
+  },
+
+  getReaderSettings: async (documentId?: string): Promise<ReaderSettingsScopePayload> => {
+    const raw = await callBackend<{
+      global: Record<string, unknown>;
+      document_override: Record<string, unknown> | null;
+      has_override: boolean;
+      effective: Record<string, unknown>;
+    }>('get_reader_settings', documentId ? { document_id: Number(documentId) } : {});
+    const mapCfg = (c: Record<string, unknown>): ReaderSettingsConfig => ({
+      theme: (c.theme as ReaderSettingsConfig['theme']) || 'light',
+      fontFamily: (c.font_family as ReaderSettingsConfig['fontFamily']) || 'serif',
+      fontSize: Number(c.font_size ?? 17),
+      lineHeight: Number(c.line_height ?? 1.7),
+      pageMargin: Number(c.page_margin ?? 48),
+      readingWidth: (c.reading_width as ReaderSettingsConfig['readingWidth']) || 'medium',
+      readingMode: (c.reading_mode as ReaderSettingsConfig['readingMode']) || 'scroll',
+      pdfZoomMode: (c.pdf_zoom_mode as ReaderSettingsConfig['pdfZoomMode']) || 'width',
+      pdfZoomPercent: Number(c.pdf_zoom_percent ?? 100),
+      pdfViewMode: (c.pdf_view_mode as ReaderSettingsConfig['pdfViewMode']) || 'single',
+    });
+    return {
+      global: mapCfg(raw.global),
+      documentOverride: raw.document_override ? mapCfg(raw.document_override) : null,
+      hasOverride: Boolean(raw.has_override),
+      effective: mapCfg(raw.effective),
+    };
+  },
+
+  saveReaderSettings: async (
+    config: ReaderSettingsConfig,
+    documentId?: string,
+  ): Promise<ReaderSettingsScopePayload> => {
+    const raw = await callBackend<{
+      global: Record<string, unknown>;
+      document_override: Record<string, unknown> | null;
+      has_override: boolean;
+      effective: Record<string, unknown>;
+    }>('save_reader_settings', {
+      settings: {
+        theme: config.theme,
+        font_family: config.fontFamily,
+        font_size: config.fontSize,
+        line_height: config.lineHeight,
+        page_margin: config.pageMargin,
+        reading_width: config.readingWidth,
+        reading_mode: config.readingMode,
+        pdf_zoom_mode: config.pdfZoomMode,
+        pdf_zoom_percent: config.pdfZoomPercent,
+        pdf_view_mode: config.pdfViewMode,
+      },
+      ...(documentId ? { document_id: Number(documentId) } : {}),
+    });
+    const mapCfg = (c: Record<string, unknown>): ReaderSettingsConfig => ({
+      theme: (c.theme as ReaderSettingsConfig['theme']) || 'light',
+      fontFamily: (c.font_family as ReaderSettingsConfig['fontFamily']) || 'serif',
+      fontSize: Number(c.font_size ?? 17),
+      lineHeight: Number(c.line_height ?? 1.7),
+      pageMargin: Number(c.page_margin ?? 48),
+      readingWidth: (c.reading_width as ReaderSettingsConfig['readingWidth']) || 'medium',
+      readingMode: (c.reading_mode as ReaderSettingsConfig['readingMode']) || 'scroll',
+      pdfZoomMode: (c.pdf_zoom_mode as ReaderSettingsConfig['pdfZoomMode']) || 'width',
+      pdfZoomPercent: Number(c.pdf_zoom_percent ?? 100),
+      pdfViewMode: (c.pdf_view_mode as ReaderSettingsConfig['pdfViewMode']) || 'single',
+    });
+    return {
+      global: mapCfg(raw.global),
+      documentOverride: raw.document_override ? mapCfg(raw.document_override) : null,
+      hasOverride: Boolean(raw.has_override),
+      effective: mapCfg(raw.effective),
+    };
+  },
+
+  resetDocumentReaderSettings: async (documentId: string): Promise<ReaderSettingsScopePayload> => {
+    const raw = await callBackend<{
+      global: Record<string, unknown>;
+      document_override: Record<string, unknown> | null;
+      has_override: boolean;
+      effective: Record<string, unknown>;
+    }>('reset_document_reader_settings', { document_id: Number(documentId) });
+    const mapCfg = (c: Record<string, unknown>): ReaderSettingsConfig => ({
+      theme: (c.theme as ReaderSettingsConfig['theme']) || 'light',
+      fontFamily: (c.font_family as ReaderSettingsConfig['fontFamily']) || 'serif',
+      fontSize: Number(c.font_size ?? 17),
+      lineHeight: Number(c.line_height ?? 1.7),
+      pageMargin: Number(c.page_margin ?? 48),
+      readingWidth: (c.reading_width as ReaderSettingsConfig['readingWidth']) || 'medium',
+      readingMode: (c.reading_mode as ReaderSettingsConfig['readingMode']) || 'scroll',
+      pdfZoomMode: (c.pdf_zoom_mode as ReaderSettingsConfig['pdfZoomMode']) || 'width',
+      pdfZoomPercent: Number(c.pdf_zoom_percent ?? 100),
+      pdfViewMode: (c.pdf_view_mode as ReaderSettingsConfig['pdfViewMode']) || 'single',
+    });
+    return {
+      global: mapCfg(raw.global),
+      documentOverride: raw.document_override ? mapCfg(raw.document_override) : null,
+      hasOverride: Boolean(raw.has_override),
+      effective: mapCfg(raw.effective),
+    };
+  },
 
   search: async (
     filters: SearchFilters,

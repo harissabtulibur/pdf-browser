@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
   DEMO_ACTIVITIES,
@@ -23,6 +23,8 @@ import {
   LibraryDocument,
   NoteItem,
   OcrCapabilities,
+  ReaderSettingsConfig,
+  ReaderSettingsScopePayload,
   ReadingHistoryItem,
   SearchHistoryItem,
   ValidationReport,
@@ -30,6 +32,7 @@ import {
 
 const STORAGE_KEYS = {
   settings: 'uol_settings_v2',
+  docReaderSettings: 'uol_doc_reader_settings_v1',
   bookmarks: 'uol_bookmarks_v1',
   notes: 'uol_notes_v1',
   history: 'uol_history_v1',
@@ -206,14 +209,15 @@ export function useLibraryState() {
   const [backendError, setBackendError] = useState<string | null>(null);
 
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() =>
-    loadArrayJson(STORAGE_KEYS.bookmarks, isDesktopMode ? [] : DEMO_BOOKMARKS),
+    isDesktopMode ? [] : loadArrayJson(STORAGE_KEYS.bookmarks, DEMO_BOOKMARKS),
   );
   const [notes, setNotes] = useState<NoteItem[]>(() =>
-    loadArrayJson(STORAGE_KEYS.notes, isDesktopMode ? [] : DEMO_NOTES),
+    isDesktopMode ? [] : loadArrayJson(STORAGE_KEYS.notes, DEMO_NOTES),
   );
   const [history, setHistory] = useState<ReadingHistoryItem[]>(() =>
-    loadArrayJson(STORAGE_KEYS.history, isDesktopMode ? [] : DEMO_HISTORY),
+    isDesktopMode ? [] : loadArrayJson(STORAGE_KEYS.history, DEMO_HISTORY),
   );
+  const [desktopLastOpened, setDesktopLastOpened] = useState<ReadingHistoryItem | null>(null);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>(() =>
     isDesktopMode ? [] : loadArrayJson<SearchHistoryItem>(STORAGE_KEYS.searchHistory, []),
   );
@@ -224,6 +228,7 @@ export function useLibraryState() {
   const [settings, setSettingsState] = useState<AppSettings>(() =>
     loadJson(STORAGE_KEYS.settings, DEFAULT_SETTINGS),
   );
+  const historySyncTimerRef = useRef<number | null>(null);
 
   const [indexingProgress, setIndexingProgress] = useState<IndexingProgressSnapshot>(() =>
     isDesktopMode
@@ -277,6 +282,11 @@ export function useLibraryState() {
         ocrCfg,
         facets,
         recentSearches,
+        loadedBookmarks,
+        loadedNotes,
+        loadedHistory,
+        lastOpened,
+        readerCfgScope,
       ] = await Promise.all([
         libraryBackendService.getLibraryStatistics(),
         libraryBackendService.getDocuments(),
@@ -286,6 +296,11 @@ export function useLibraryState() {
         libraryBackendService.getOcrSettings(),
         libraryBackendService.getSearchFacets(),
         libraryBackendService.getSearchHistory(15),
+        libraryBackendService.listBookmarks(),
+        libraryBackendService.listNotes(),
+        libraryBackendService.getReadingHistory(),
+        libraryBackendService.getLastOpenedDocument(),
+        libraryBackendService.getReaderSettings(),
       ]);
       setDesktopStats(stats);
       setFolders(loadedFolders);
@@ -295,9 +310,23 @@ export function useLibraryState() {
       setDesktopValidationReport(report);
       setDesktopAuthors(facets.authors);
       setSearchHistory(recentSearches);
+      setBookmarks(loadedBookmarks);
+      setNotes(loadedNotes);
+      setHistory(loadedHistory);
+      setDesktopLastOpened(lastOpened);
       setSettingsState((prev) => ({
         ...prev,
         libraryRootPath: stats.active_library_root || prev.libraryRootPath,
+        readerTheme: readerCfgScope.global.theme,
+        readerFontFamily: readerCfgScope.global.fontFamily,
+        readerFontSize: readerCfgScope.global.fontSize,
+        readerLineHeight: readerCfgScope.global.lineHeight,
+        readerMargin: readerCfgScope.global.pageMargin,
+        readerWidth: readerCfgScope.global.readingWidth,
+        readerMode: readerCfgScope.global.readingMode,
+        pdfViewMode: readerCfgScope.global.pdfViewMode,
+        pdfZoomMode: readerCfgScope.global.pdfZoomMode,
+        pdfZoomPercent: readerCfgScope.global.pdfZoomPercent,
         ocrEnabled: ocrCfg.enabled,
         ocrLanguage: ocrCfg.language,
         ocrDpi: ocrCfg.dpi,
@@ -374,28 +403,31 @@ export function useLibraryState() {
   };
 
   useEffect(() => {
+    if (isDesktopMode) return;
     try {
       localStorage.setItem(STORAGE_KEYS.bookmarks, JSON.stringify(bookmarks));
     } catch {
       // Ignore
     }
-  }, [bookmarks]);
+  }, [isDesktopMode, bookmarks]);
 
   useEffect(() => {
+    if (isDesktopMode) return;
     try {
       localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
     } catch {
       // Ignore
     }
-  }, [notes]);
+  }, [isDesktopMode, notes]);
 
   useEffect(() => {
+    if (isDesktopMode) return;
     try {
       localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(history));
     } catch {
       // Ignore
     }
-  }, [history]);
+  }, [isDesktopMode, history]);
 
   useEffect(() => {
     if (isDesktopMode) return;
@@ -782,59 +814,319 @@ export function useLibraryState() {
     }
   };
 
-  const addBookmark = (bookmark: Omit<BookmarkItem, 'id' | 'createdAt'>) => {
-    const newItem: BookmarkItem = {
-      ...bookmark,
-      id: `bm-${Date.now()}`,
-      createdAt: new Date().toISOString(),
-    };
-    setBookmarks((prev) => [newItem, ...prev]);
-    logActivity('bookmark', `Menambahkan bookmark pada ${bookmark.documentTitle}`);
-  };
-
-  const removeBookmark = (id: string) => {
-    setBookmarks((prev) => prev.filter((b) => b.id !== id));
-  };
-
-  const addNote = (note: Omit<NoteItem, 'id' | 'createdAt'>) => {
-    const newNote: NoteItem = {
-      ...note,
-      id: `note-${Date.now()}`,
-      createdAt: new Date().toISOString(),
-    };
-    setNotes((prev) => [newNote, ...prev]);
-    logActivity('note', `Menyimpan catatan pada ${note.documentTitle}`);
-  };
-
-  const removeNote = (id: string) => {
-    setNotes((prev) => prev.filter((n) => n.id !== id));
-  };
-
-  const recordReadingHistory = (
-    doc: LibraryDocument,
-    details: { pageNumber?: number; chapterId?: string; chapterTitle?: string },
-  ) => {
-    let progressPercent = 100;
-    if (doc.format === 'PDF' && doc.totalPages > 0 && details.pageNumber) {
-      progressPercent = Math.min(100, Math.round((details.pageNumber / doc.totalPages) * 100));
-    } else if (doc.format === 'EPUB' && doc.epubChapters && details.chapterId) {
-      const idx = doc.epubChapters.findIndex((c) => c.id === details.chapterId);
-      if (idx >= 0) {
-        progressPercent = Math.round(((idx + 1) / doc.epubChapters.length) * 100);
+  const addBookmark = useCallback(
+    async (bookmark: Omit<BookmarkItem, 'id' | 'createdAt'>) => {
+      if (isDesktopMode) {
+        try {
+          const saved = await libraryBackendService.addBookmark(bookmark);
+          setBookmarks((prev) => [saved, ...prev]);
+          logActivity('bookmark', `Menambahkan bookmark pada ${bookmark.documentTitle}`);
+          return;
+        } catch (err) {
+          setBackendError(err instanceof Error ? err.message : String(err));
+          return;
+        }
       }
+      const newItem: BookmarkItem = {
+        ...bookmark,
+        id: `bm-${Date.now()}`,
+        createdAt: new Date().toISOString(),
+      };
+      setBookmarks((prev) => [newItem, ...prev]);
+      logActivity('bookmark', `Menambahkan bookmark pada ${bookmark.documentTitle}`);
+    },
+    [isDesktopMode],
+  );
+
+  const removeBookmark = useCallback(
+    async (id: string) => {
+      setBookmarks((prev) => prev.filter((b) => b.id !== id));
+      if (isDesktopMode) {
+        try {
+          await libraryBackendService.deleteBookmark(id);
+        } catch (err) {
+          setBackendError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [isDesktopMode],
+  );
+
+  const addNote = useCallback(
+    async (note: Omit<NoteItem, 'id' | 'createdAt'>) => {
+      if (isDesktopMode) {
+        try {
+          const saved = await libraryBackendService.addNote(note);
+          setNotes((prev) => [saved, ...prev]);
+          logActivity('note', `Menyimpan catatan pada ${note.documentTitle}`);
+          return;
+        } catch (err) {
+          setBackendError(err instanceof Error ? err.message : String(err));
+          return;
+        }
+      }
+      const newNote: NoteItem = {
+        ...note,
+        id: `note-${Date.now()}`,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      setNotes((prev) => [newNote, ...prev]);
+      logActivity('note', `Menyimpan catatan pada ${note.documentTitle}`);
+    },
+    [isDesktopMode],
+  );
+
+  const updateNote = useCallback(
+    async (id: string, noteText: string, quotedText?: string) => {
+      const cleanNote = noteText.trim();
+      if (!cleanNote) return;
+      if (isDesktopMode) {
+        try {
+          const updated = await libraryBackendService.updateNote(id, cleanNote, quotedText);
+          setNotes((prev) => prev.map((n) => (n.id === id ? updated : n)));
+          return;
+        } catch (err) {
+          setBackendError(err instanceof Error ? err.message : String(err));
+          return;
+        }
+      }
+      setNotes((prev) =>
+        prev.map((n) =>
+          n.id === id
+            ? {
+                ...n,
+                noteText: cleanNote,
+                quotedText: quotedText !== undefined ? quotedText.trim() : n.quotedText,
+                updatedAt: new Date().toISOString(),
+              }
+            : n,
+        ),
+      );
+    },
+    [isDesktopMode],
+  );
+
+  const removeNote = useCallback(
+    async (id: string) => {
+      setNotes((prev) => prev.filter((n) => n.id !== id));
+      if (isDesktopMode) {
+        try {
+          await libraryBackendService.deleteNote(id);
+        } catch (err) {
+          setBackendError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [isDesktopMode],
+  );
+
+  const recordReadingHistory = useCallback(
+    (
+      doc: LibraryDocument,
+      details: {
+        pageNumber?: number;
+        chapterId?: string;
+        chapterTitle?: string;
+        sectionIdentifier?: string;
+        anchorId?: string;
+        cfiLocator?: string;
+        excerpt?: string;
+        scrollPosition?: number;
+        progressPercent?: number;
+      },
+    ) => {
+      let progressPercent = details.progressPercent ?? 0;
+      if (!progressPercent) {
+        if (doc.format === 'PDF' && doc.totalPages > 0 && details.pageNumber) {
+          progressPercent = Math.min(100, Math.round((details.pageNumber / doc.totalPages) * 100));
+        } else if (doc.format === 'EPUB' && doc.epubChapters && doc.epubChapters.length > 0 && details.chapterId) {
+          const idx = doc.epubChapters.findIndex((c) => c.id === details.chapterId);
+          if (idx >= 0) {
+            progressPercent = Math.round(((idx + 1) / doc.epubChapters.length) * 100);
+          }
+        }
+      }
+
+      const entry: ReadingHistoryItem = {
+        documentId: doc.id,
+        documentTitle: doc.title,
+        format: doc.format,
+        lastPage: details.pageNumber,
+        lastChapterId: details.chapterId,
+        lastChapterTitle: details.chapterTitle,
+        lastSectionIdentifier: details.sectionIdentifier,
+        lastAnchorId: details.anchorId,
+        lastCfiLocator: details.cfiLocator,
+        lastExcerpt: details.excerpt,
+        scrollPosition: details.scrollPosition ?? 0,
+        progressPercent,
+        lastOpenedAt: new Date().toISOString(),
+      };
+
+      setHistory((prev) => [entry, ...prev.filter((h) => h.documentId !== doc.id)]);
+      setDesktopLastOpened(entry);
+
+      if (isDesktopMode) {
+        if (historySyncTimerRef.current !== null) {
+          window.clearTimeout(historySyncTimerRef.current);
+        }
+        historySyncTimerRef.current = window.setTimeout(() => {
+          void libraryBackendService
+            .upsertReadingHistory({
+              documentId: doc.id,
+              lastPage: details.pageNumber,
+              lastChapterId: details.chapterId,
+              lastSectionIdentifier: details.sectionIdentifier,
+              lastAnchorId: details.anchorId,
+              lastCfiLocator: details.cfiLocator,
+              lastChapterTitle: details.chapterTitle,
+              lastExcerpt: details.excerpt,
+              scrollPosition: details.scrollPosition ?? 0,
+              progressPercent,
+            })
+            .then((saved) => {
+              setHistory((prev) => [saved, ...prev.filter((h) => h.documentId !== doc.id)]);
+              setDesktopLastOpened(saved);
+            })
+            .catch(() => {
+              // Keep reading smooth even if background history sync warns
+            });
+        }, 280);
+      }
+    },
+    [isDesktopMode],
+  );
+
+  const globalReaderConfig = useMemo<ReaderSettingsConfig>(
+    () => ({
+      theme: settings.readerTheme,
+      fontFamily: settings.readerFontFamily,
+      fontSize: settings.readerFontSize,
+      lineHeight: settings.readerLineHeight,
+      pageMargin: settings.readerMargin,
+      readingWidth: settings.readerWidth,
+      readingMode: settings.readerMode,
+      pdfZoomMode: settings.pdfZoomMode,
+      pdfZoomPercent: settings.pdfZoomPercent,
+      pdfViewMode: settings.pdfViewMode,
+    }),
+    [settings],
+  );
+
+  const getReaderSettingsForDocument = useCallback(
+    async (documentId: string): Promise<ReaderSettingsScopePayload> => {
+      if (isDesktopMode) {
+        return libraryBackendService.getReaderSettings(documentId);
+      }
+      const overrides = loadJson<Record<string, ReaderSettingsConfig>>(
+        STORAGE_KEYS.docReaderSettings,
+        {},
+      );
+      const docOverride = overrides[documentId] ?? null;
+      return {
+        global: globalReaderConfig,
+        documentOverride: docOverride,
+        hasOverride: Boolean(docOverride),
+        effective: docOverride ?? globalReaderConfig,
+      };
+    },
+    [isDesktopMode, globalReaderConfig],
+  );
+
+  const saveReaderSettingsScope = useCallback(
+    async (
+      config: ReaderSettingsConfig,
+      scope: 'global' | 'document',
+      documentId?: string,
+    ): Promise<ReaderSettingsScopePayload> => {
+      if (scope === 'global') {
+        setSettingsState((prev) => ({
+          ...prev,
+          readerTheme: config.theme,
+          readerFontFamily: config.fontFamily,
+          readerFontSize: config.fontSize,
+          readerLineHeight: config.lineHeight,
+          readerMargin: config.pageMargin,
+          readerWidth: config.readingWidth,
+          readerMode: config.readingMode,
+          pdfViewMode: config.pdfViewMode,
+          pdfZoomMode: config.pdfZoomMode,
+          pdfZoomPercent: config.pdfZoomPercent,
+        }));
+      }
+      if (isDesktopMode) {
+        return libraryBackendService.saveReaderSettings(
+          config,
+          scope === 'document' ? documentId : undefined,
+        );
+      }
+      if (scope === 'document' && documentId) {
+        const overrides = loadJson<Record<string, ReaderSettingsConfig>>(
+          STORAGE_KEYS.docReaderSettings,
+          {},
+        );
+        const nextOverrides = { ...overrides, [documentId]: config };
+        try {
+          localStorage.setItem(STORAGE_KEYS.docReaderSettings, JSON.stringify(nextOverrides));
+        } catch {
+          // Ignore storage quota
+        }
+        return {
+          global: globalReaderConfig,
+          documentOverride: config,
+          hasOverride: true,
+          effective: config,
+        };
+      }
+      return {
+        global: config,
+        documentOverride: null,
+        hasOverride: false,
+        effective: config,
+      };
+    },
+    [isDesktopMode, globalReaderConfig],
+  );
+
+  const resetDocumentReaderSettings = useCallback(
+    async (documentId: string): Promise<ReaderSettingsScopePayload> => {
+      if (isDesktopMode) {
+        return libraryBackendService.resetDocumentReaderSettings(documentId);
+      }
+      const overrides = loadJson<Record<string, ReaderSettingsConfig>>(
+        STORAGE_KEYS.docReaderSettings,
+        {},
+      );
+      delete overrides[documentId];
+      try {
+        localStorage.setItem(STORAGE_KEYS.docReaderSettings, JSON.stringify(overrides));
+      } catch {
+        // Ignore
+      }
+      return {
+        global: globalReaderConfig,
+        documentOverride: null,
+        hasOverride: false,
+        effective: globalReaderConfig,
+      };
+    },
+    [isDesktopMode, globalReaderConfig],
+  );
+
+  const lastOpenedDocument = useMemo<ReadingHistoryItem | null>(() => {
+    const candidate = isDesktopMode ? desktopLastOpened ?? history[0] ?? null : history[0] ?? null;
+    if (!candidate) return null;
+    const matchDoc = documents.find((d) => d.id === candidate.documentId);
+    if (!matchDoc || matchDoc.indexingStatus === 'MISSING' || matchDoc.fileExistsOnDisk === false) {
+      return null;
     }
-
-    const entry: ReadingHistoryItem = {
-      documentId: doc.id,
-      lastPage: details.pageNumber,
-      lastChapterId: details.chapterId,
-      lastChapterTitle: details.chapterTitle,
-      progressPercent,
-      lastOpenedAt: new Date().toISOString(),
+    return {
+      ...candidate,
+      documentTitle: candidate.documentTitle ?? matchDoc.title,
+      format: candidate.format ?? matchDoc.format,
     };
-
-    setHistory((prev) => [entry, ...prev.filter((h) => h.documentId !== doc.id)]);
-  };
+  }, [isDesktopMode, desktopLastOpened, history, documents]);
 
   const recordSearchHistory = useCallback(
     async (query: string, resultCount: number) => {
@@ -931,6 +1223,7 @@ export function useLibraryState() {
       setBookmarks([]);
       setNotes([]);
       setHistory([]);
+      setDesktopLastOpened(null);
       setSearchHistory([]);
       setDesktopAuthors([]);
       setDocuments([]);
@@ -970,6 +1263,7 @@ export function useLibraryState() {
         localStorage.removeItem(STORAGE_KEYS.notes);
         localStorage.removeItem(STORAGE_KEYS.history);
         localStorage.removeItem(STORAGE_KEYS.searchHistory);
+        localStorage.removeItem(STORAGE_KEYS.docReaderSettings);
       } catch {
         // Ignore storage restrictions
       }
@@ -1094,6 +1388,7 @@ export function useLibraryState() {
     bookmarks,
     notes,
     history,
+    lastOpenedDocument,
     searchHistory,
     searchAuthors,
     activities,
@@ -1120,8 +1415,12 @@ export function useLibraryState() {
     addBookmark,
     removeBookmark,
     addNote,
+    updateNote,
     removeNote,
     recordReadingHistory,
+    getReaderSettingsForDocument,
+    saveReaderSettingsScope,
+    resetDocumentReaderSettings,
     registerLocalPreviewFiles,
     logActivity,
   };

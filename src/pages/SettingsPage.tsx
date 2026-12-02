@@ -421,7 +421,7 @@ export function SettingsPage({
           <div>
             <div className="text-slate-500 dark:text-slate-400">Versi Skema</div>
             <div className="mt-1 font-mono-data font-medium text-slate-900 dark:text-slate-100">
-              v4 (OCR + Metadata FTS5 + Riwayat)
+              v5 (OCR + FTS5 + Reader PDF/EPUB)
             </div>
           </div>
           <div>

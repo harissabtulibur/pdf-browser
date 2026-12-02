@@ -53,4 +53,49 @@ contextBridge.exposeInMainWorld('uolDesktop', {
     invoke('relocate_document', { document_id: documentId, new_file_path: newFilePath }),
   resetDatabase: () => invoke('reset_database'),
   optimizeDatabase: () => invoke('optimize_database'),
+  getPdfFileInfo: (documentId: number) => invoke('get_pdf_file_info', { document_id: documentId }),
+  readPdfByteRange: (documentId: number, offset: number, length: number) =>
+    invoke('read_pdf_byte_range', { document_id: documentId, offset, length }),
+  getPdfPageText: (documentId: number, pageNumber: number) =>
+    invoke('get_pdf_page_text', { document_id: documentId, page_number: pageNumber }),
+  searchWithinPdf: (documentId: number, query: string) =>
+    invoke('search_within_pdf', { document_id: documentId, query }),
+  getEpubMetadataAndToc: (documentId: number) =>
+    invoke('get_epub_metadata_and_toc', { document_id: documentId }),
+  getEpubChapterContent: (
+    documentId: number,
+    options: { chapterId?: number; sectionIdentifier?: string } = {},
+  ) =>
+    invoke('get_epub_chapter_content', {
+      document_id: documentId,
+      ...(options.chapterId !== undefined ? { chapter_id: options.chapterId } : {}),
+      ...(options.sectionIdentifier ? { section_identifier: options.sectionIdentifier } : {}),
+    }),
+  getEpubResource: (documentId: number, resourcePath: string) =>
+    invoke('get_epub_resource', { document_id: documentId, resource_path: resourcePath }),
+  searchWithinEpub: (documentId: number, query: string) =>
+    invoke('search_within_epub', { document_id: documentId, query }),
+  listBookmarks: (documentId?: number) =>
+    invoke('list_bookmarks', documentId !== undefined ? { document_id: documentId } : {}),
+  addBookmark: (payload: Record<string, unknown>) => invoke('add_bookmark', payload),
+  deleteBookmark: (bookmarkId: number) => invoke('delete_bookmark', { bookmark_id: bookmarkId }),
+  listNotes: (documentId?: number) =>
+    invoke('list_notes', documentId !== undefined ? { document_id: documentId } : {}),
+  addNote: (payload: Record<string, unknown>) => invoke('add_note', payload),
+  updateNote: (payload: Record<string, unknown>) => invoke('update_note', payload),
+  deleteNote: (noteId: number) => invoke('delete_note', { note_id: noteId }),
+  getReadingHistory: (documentId?: number) =>
+    invoke('get_reading_history', documentId !== undefined ? { document_id: documentId } : {}),
+  upsertReadingHistory: (payload: Record<string, unknown>) =>
+    invoke('upsert_reading_history', payload),
+  getLastOpenedDocument: () => invoke('get_last_opened_document'),
+  getReaderSettings: (documentId?: number) =>
+    invoke('get_reader_settings', documentId !== undefined ? { document_id: documentId } : {}),
+  saveReaderSettings: (settings: Record<string, unknown>, documentId?: number) =>
+    invoke('save_reader_settings', {
+      settings,
+      ...(documentId !== undefined ? { document_id: documentId } : {}),
+    }),
+  resetDocumentReaderSettings: (documentId: number) =>
+    invoke('reset_document_reader_settings', { document_id: documentId }),
 });

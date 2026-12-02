@@ -35,6 +35,30 @@ export interface UolDesktopBridge {
   relocateDocument?: (documentId: number, newFilePath: string) => Promise<unknown>;
   resetDatabase?: () => Promise<unknown>;
   optimizeDatabase?: () => Promise<unknown>;
+  getPdfFileInfo?: (documentId: number) => Promise<unknown>;
+  readPdfByteRange?: (documentId: number, offset: number, length: number) => Promise<unknown>;
+  getPdfPageText?: (documentId: number, pageNumber: number) => Promise<unknown>;
+  searchWithinPdf?: (documentId: number, query: string) => Promise<unknown>;
+  getEpubMetadataAndToc?: (documentId: number) => Promise<unknown>;
+  getEpubChapterContent?: (
+    documentId: number,
+    options?: { chapterId?: number; sectionIdentifier?: string },
+  ) => Promise<unknown>;
+  getEpubResource?: (documentId: number, resourcePath: string) => Promise<unknown>;
+  searchWithinEpub?: (documentId: number, query: string) => Promise<unknown>;
+  listBookmarks?: (documentId?: number) => Promise<unknown>;
+  addBookmark?: (payload: Record<string, unknown>) => Promise<unknown>;
+  deleteBookmark?: (bookmarkId: number) => Promise<unknown>;
+  listNotes?: (documentId?: number) => Promise<unknown>;
+  addNote?: (payload: Record<string, unknown>) => Promise<unknown>;
+  updateNote?: (payload: Record<string, unknown>) => Promise<unknown>;
+  deleteNote?: (noteId: number) => Promise<unknown>;
+  getReadingHistory?: (documentId?: number) => Promise<unknown>;
+  upsertReadingHistory?: (payload: Record<string, unknown>) => Promise<unknown>;
+  getLastOpenedDocument?: () => Promise<unknown>;
+  getReaderSettings?: (documentId?: number) => Promise<unknown>;
+  saveReaderSettings?: (settings: Record<string, unknown>, documentId?: number) => Promise<unknown>;
+  resetDocumentReaderSettings?: (documentId: number) => Promise<unknown>;
 }
 
 declare global {

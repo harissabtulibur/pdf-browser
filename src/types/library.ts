@@ -272,6 +272,10 @@ export interface BookmarkItem {
   pageNumber?: number;
   chapterId?: string;
   chapterTitle?: string;
+  sectionIdentifier?: string;
+  anchorId?: string;
+  cfiLocator?: string;
+  excerpt?: string;
   label: string;
   createdAt: string;
 }
@@ -284,16 +288,28 @@ export interface NoteItem {
   pageNumber?: number;
   chapterId?: string;
   chapterTitle?: string;
+  sectionIdentifier?: string;
+  anchorId?: string;
+  cfiLocator?: string;
   quotedText: string;
   noteText: string;
+  highlightColor?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ReadingHistoryItem {
   documentId: string;
+  documentTitle?: string;
+  format?: DocumentFormat;
   lastPage?: number;
   lastChapterId?: string;
   lastChapterTitle?: string;
+  lastSectionIdentifier?: string;
+  lastAnchorId?: string;
+  lastCfiLocator?: string;
+  lastExcerpt?: string;
+  scrollPosition?: number;
   progressPercent: number;
   lastOpenedAt: string;
 }
@@ -308,7 +324,31 @@ export interface ActivityEvent {
 export type ThemeMode = 'light' | 'dark';
 export type UiFontScale = 'small' | 'medium' | 'large';
 export type ReaderTheme = 'light' | 'sepia' | 'dark';
-export type ReaderFontFamily = 'serif' | 'sans';
+export type ReaderFontFamily = 'serif' | 'sans' | 'mono';
+export type ReaderWidth = 'narrow' | 'medium' | 'wide';
+export type ReaderMode = 'scroll' | 'paginated';
+export type PdfViewMode = 'single' | 'scroll';
+export type PdfZoomMode = 'width' | 'page' | 'custom';
+
+export interface ReaderSettingsConfig {
+  theme: ReaderTheme;
+  fontFamily: ReaderFontFamily;
+  fontSize: number;
+  lineHeight: number;
+  pageMargin: number;
+  readingWidth: ReaderWidth;
+  readingMode: ReaderMode;
+  pdfZoomMode: PdfZoomMode;
+  pdfZoomPercent: number;
+  pdfViewMode: PdfViewMode;
+}
+
+export interface ReaderSettingsScopePayload {
+  global: ReaderSettingsConfig;
+  documentOverride: ReaderSettingsConfig | null;
+  hasOverride: boolean;
+  effective: ReaderSettingsConfig;
+}
 
 export interface AppSettings {
   theme: ThemeMode;
@@ -319,6 +359,11 @@ export interface AppSettings {
   readerFontSize: number;
   readerLineHeight: number;
   readerMargin: number;
+  readerWidth: ReaderWidth;
+  readerMode: ReaderMode;
+  pdfViewMode: PdfViewMode;
+  pdfZoomMode: PdfZoomMode;
+  pdfZoomPercent: number;
   libraryRootPath: string;
   databasePath: string;
   parallelWorkers: number;
@@ -338,5 +383,98 @@ export interface ReaderTarget {
   documentId: string;
   pageNumber?: number;
   chapterId?: string;
+  sectionIdentifier?: string;
+  anchorId?: string;
+  cfiLocator?: string;
+  excerpt?: string;
   highlightQuery?: string;
+  skipResumePrompt?: boolean;
 }
+
+export interface PdfFileInfo {
+  documentId: string;
+  title: string;
+  relativePath: string;
+  fileSize: number;
+  totalPages: number;
+  extractedPages: number;
+  ocrPages: number;
+  indexingStatus: IndexingStatus;
+  ocrStatus: OcrStatus;
+  fileExistsOnDisk: boolean;
+  hasSearchableText: boolean;
+  error: string | null;
+}
+
+export interface PdfInDocMatch {
+  pageNumber: number;
+  matchCount: number;
+  sourceType: 'TEXT' | 'OCR';
+  snippet: string;
+}
+
+export interface PdfInDocSearchResult {
+  documentId: string;
+  searchableAvailable: boolean;
+  totalOccurrences: number;
+  matches: PdfInDocMatch[];
+  notice: string | null;
+}
+
+export interface EpubTocEntry {
+  label: string;
+  sectionIdentifier: string;
+  anchorId: string | null;
+  depth: number;
+  chapterId: string | null;
+}
+
+export interface EpubChapterMeta {
+  id: string;
+  title: string;
+  subchapterTitle?: string | null;
+  sectionOrder: number;
+  sectionIdentifier: string;
+  spineIndex: number;
+}
+
+export interface EpubMetadataResponse {
+  documentId: string;
+  title: string;
+  author: string;
+  fileExistsOnDisk: boolean;
+  error: string | null;
+  coverDataUrl: string | null;
+  chapters: EpubChapterMeta[];
+  toc: EpubTocEntry[];
+}
+
+export interface EpubChapterPayload {
+  documentId: string;
+  chapterId: string;
+  title: string;
+  subchapterTitle?: string | null;
+  sectionOrder: number;
+  sectionIdentifier: string;
+  spineIndex: number;
+  cfiBase: string;
+  anchors: string[];
+  htmlContent: string;
+  plainText: string;
+}
+
+export interface EpubInDocMatch {
+  chapterId: string;
+  title: string;
+  subchapterTitle?: string | null;
+  sectionIdentifier: string;
+  matchCount: number;
+  snippet: string;
+}
+
+export interface EpubInDocSearchResult {
+  documentId: string;
+  totalOccurrences: number;
+  matches: EpubInDocMatch[];
+}
+

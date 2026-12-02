@@ -764,7 +764,11 @@ export function SearchPage({
                                 : undefined
                               : item.pageNumber,
                             chapterId: item.isFallbackMatch ? undefined : item.chapterId,
+                            sectionIdentifier: item.isFallbackMatch
+                              ? undefined
+                              : item.sectionIdentifier,
                             highlightQuery: initialQuery,
+                            skipResumePrompt: true,
                           })
                         }
                         className="shrink-0 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold tracking-wide whitespace-nowrap text-slate-900 hover:bg-slate-900 hover:text-white dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-100 dark:hover:text-slate-950"

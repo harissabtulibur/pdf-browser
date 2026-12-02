@@ -19,6 +19,29 @@ from ocr_engine import (
     load_ocr_settings,
     save_ocr_settings,
 )
+from reader_service import (
+    add_bookmark,
+    add_note,
+    delete_bookmark,
+    delete_note,
+    get_epub_chapter_content,
+    get_epub_metadata_and_toc,
+    get_epub_resource,
+    get_last_opened_document,
+    get_pdf_file_info,
+    get_pdf_page_text,
+    get_reader_settings,
+    get_reading_history,
+    list_bookmarks,
+    list_notes,
+    read_pdf_byte_range,
+    reset_document_reader_settings,
+    save_reader_settings,
+    search_within_epub,
+    search_within_pdf,
+    update_note,
+    upsert_reading_history,
+)
 from scanner import scan_and_diff
 from search import (
     SearchQuery,
@@ -287,6 +310,196 @@ def handle_command(
     if action == "optimize_database":
         db.optimize()
         return ok({"optimized": True})
+
+    # ---------------- Phase 4: PDF & EPUB Reader ----------------
+    if action == "get_pdf_file_info":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(get_pdf_file_info(db, int(doc_id)))
+
+    if action == "read_pdf_byte_range":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(
+            read_pdf_byte_range(
+                db,
+                int(doc_id),
+                int(payload.get("offset", 0)),
+                int(payload.get("length", 262144)),
+            )
+        )
+
+    if action == "get_pdf_page_text":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(get_pdf_page_text(db, int(doc_id), int(payload.get("page_number", 1))))
+
+    if action == "search_within_pdf":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(search_within_pdf(db, int(doc_id), str(payload.get("query", ""))))
+
+    if action == "get_epub_metadata_and_toc":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(get_epub_metadata_and_toc(db, int(doc_id)))
+
+    if action == "get_epub_chapter_content":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        ch_id = payload.get("chapter_id")
+        return ok(
+            get_epub_chapter_content(
+                db,
+                int(doc_id),
+                chapter_id=int(ch_id) if ch_id is not None else None,
+                section_identifier=payload.get("section_identifier"),
+            )
+        )
+
+    if action == "get_epub_resource":
+        doc_id = payload.get("document_id")
+        res_path = payload.get("resource_path")
+        if doc_id is None or not isinstance(res_path, str):
+            return err("Parameter document_id dan resource_path wajib diisi.")
+        return ok(get_epub_resource(db, int(doc_id), res_path))
+
+    if action == "search_within_epub":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(search_within_epub(db, int(doc_id), str(payload.get("query", ""))))
+
+    if action == "list_bookmarks":
+        doc_id = payload.get("document_id")
+        return ok(list_bookmarks(db, int(doc_id) if doc_id is not None else None))
+
+    if action == "add_bookmark":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        page_num = payload.get("page_number")
+        ch_id = payload.get("chapter_id")
+        return ok(
+            add_bookmark(
+                db,
+                document_id=int(doc_id),
+                label=str(payload.get("label", "")),
+                page_number=int(page_num) if page_num is not None else None,
+                chapter_id=int(ch_id) if ch_id is not None else None,
+                section_identifier=payload.get("section_identifier"),
+                anchor_id=payload.get("anchor_id"),
+                cfi_locator=payload.get("cfi_locator"),
+                excerpt=payload.get("excerpt"),
+            )
+        )
+
+    if action == "delete_bookmark":
+        bm_id = payload.get("bookmark_id")
+        if bm_id is None:
+            return err("Parameter bookmark_id wajib diisi.")
+        return ok(delete_bookmark(db, int(bm_id)))
+
+    if action == "list_notes":
+        doc_id = payload.get("document_id")
+        return ok(list_notes(db, int(doc_id) if doc_id is not None else None))
+
+    if action == "add_note":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        page_num = payload.get("page_number")
+        ch_id = payload.get("chapter_id")
+        return ok(
+            add_note(
+                db,
+                document_id=int(doc_id),
+                note_text=str(payload.get("note_text", "")),
+                quoted_text=str(payload.get("quoted_text", "")),
+                page_number=int(page_num) if page_num is not None else None,
+                chapter_id=int(ch_id) if ch_id is not None else None,
+                section_identifier=payload.get("section_identifier"),
+                anchor_id=payload.get("anchor_id"),
+                cfi_locator=payload.get("cfi_locator"),
+                highlight_color=str(payload.get("highlight_color", "amber")),
+            )
+        )
+
+    if action == "update_note":
+        note_id = payload.get("note_id")
+        if note_id is None:
+            return err("Parameter note_id wajib diisi.")
+        return ok(
+            update_note(
+                db,
+                note_id=int(note_id),
+                note_text=str(payload.get("note_text", "")),
+                quoted_text=payload.get("quoted_text"),
+            )
+        )
+
+    if action == "delete_note":
+        note_id = payload.get("note_id")
+        if note_id is None:
+            return err("Parameter note_id wajib diisi.")
+        return ok(delete_note(db, int(note_id)))
+
+    if action == "get_reading_history":
+        doc_id = payload.get("document_id")
+        return ok(get_reading_history(db, int(doc_id) if doc_id is not None else None))
+
+    if action == "upsert_reading_history":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        last_page = payload.get("last_page")
+        last_ch_id = payload.get("last_chapter_id")
+        prog = payload.get("progress_percent")
+        return ok(
+            upsert_reading_history(
+                db,
+                document_id=int(doc_id),
+                last_page=int(last_page) if last_page is not None else None,
+                last_chapter_id=int(last_ch_id) if last_ch_id is not None else None,
+                last_section_identifier=payload.get("last_section_identifier"),
+                last_anchor_id=payload.get("last_anchor_id"),
+                last_cfi_locator=payload.get("last_cfi_locator"),
+                last_chapter_title=payload.get("last_chapter_title"),
+                last_excerpt=payload.get("last_excerpt"),
+                scroll_position=float(payload.get("scroll_position", 0.0)),
+                progress_percent=float(prog) if prog is not None else None,
+            )
+        )
+
+    if action == "get_last_opened_document":
+        return ok(get_last_opened_document(db))
+
+    if action == "get_reader_settings":
+        doc_id = payload.get("document_id")
+        return ok(get_reader_settings(db, int(doc_id) if doc_id is not None else None))
+
+    if action == "save_reader_settings":
+        doc_id = payload.get("document_id")
+        cfg = payload.get("settings") or payload
+        return ok(
+            save_reader_settings(
+                db,
+                cfg if isinstance(cfg, dict) else {},
+                document_id=int(doc_id) if doc_id is not None else None,
+            )
+        )
+
+    if action == "reset_document_reader_settings":
+        doc_id = payload.get("document_id")
+        if doc_id is None:
+            return err("Parameter document_id wajib diisi.")
+        return ok(reset_document_reader_settings(db, int(doc_id)))
 
     return err(f"Aksi tidak dikenal: {action}")
 
