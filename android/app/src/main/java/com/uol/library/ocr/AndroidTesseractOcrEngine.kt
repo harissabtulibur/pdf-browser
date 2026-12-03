@@ -228,9 +228,9 @@ class AndroidTesseractOcrEngine(private val context: Context) {
             if (!initialized) {
                 throw IllegalStateException("Gagal menginisialisasi Tesseract4Android untuk bahasa: $lang")
             }
-            tess.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
+            tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
             tess.setImage(bitmap)
-            (tess.utF8Text ?: "").trim()
+            (tess.getUTF8Text() ?: "").trim()
         } finally {
             runCatching { tess.recycle() }
         }

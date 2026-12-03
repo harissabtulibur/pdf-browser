@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   build-windows:
@@ -211,12 +212,14 @@ jobs:
           $unpackedRoot = "installer/dist/win-unpacked"
           $unpackedBackend = "$unpackedRoot/resources/backend/uol-backend.exe"
           $unpackedSchema = "$unpackedRoot/resources/database/schema.sql"
+          $unpackedPhase7Migration = "$unpackedRoot/resources/database/migrations/006_phase7_ocr_checkpoints.sql"
           $unpackedOcr = "$unpackedRoot/resources/ocr"
 
           $reqFiles = @(
             "$unpackedRoot/Universal Offline Library.exe",
             $unpackedBackend,
             $unpackedSchema,
+            $unpackedPhase7Migration,
             "$unpackedOcr/tesseract.exe",
             "$unpackedOcr/tessdata/ind.traineddata",
             "$unpackedOcr/tessdata/eng.traineddata",
@@ -228,15 +231,26 @@ jobs:
             }
           }
 
+          # Verify Phase 7 Electron IPC and frontend search/sidebar/OCR strings are compiled into final bundle
+          $electronBridgeJs = Get-Content -Path "desktop/dist-electron/ipc/bridge.js" -Raw
+          if ($electronBridgeJs -notmatch "shell:openPdfAtPage" -or $electronBridgeJs -notmatch "cancel_ocr") {
+            throw "Fitur Phase 7 (shell:openPdfAtPage / cancel_ocr) tidak ditemukan pada desktop/dist-electron/ipc/bridge.js."
+          }
+          $rendererBundles = Get-ChildItem -Path "desktop/renderer/dist/assets" -Filter "*.js" -File -ErrorAction SilentlyContinue
+          $rendererJs = ($rendererBundles | ForEach-Object { Get-Content -Path $_.FullName -Raw }) -join "`n"
+          if ($rendererJs -notmatch "Cari di sini" -or $rendererJs -notmatch "Buka PDF Asli") {
+            throw "Fitur Phase 7 ('Cari di sini' / 'Buka PDF Asli') tidak ditemukan pada bundle renderer Electron."
+          }
+
           $dlls = Get-ChildItem -Path "$unpackedOcr/dll" -Filter "*.dll" -ErrorAction SilentlyContinue
           if (-not $dlls -or $dlls.Count -eq 0) {
             throw "Direktori DLL OCR di dalam paket installer kosong: $unpackedOcr/dll"
           }
 
-          $leakedUserFiles = Get-ChildItem -Path $unpackedRoot -Recurse -File -Include *.db,*.db-wal,*.db-shm,*.pdf,*.epub -ErrorAction SilentlyContinue
+          $leakedUserFiles = Get-ChildItem -Path $unpackedRoot -Recurse -File -Include *.db,*.db-wal,*.db-shm,*.pdf,*.epub,*.apk,*.so -ErrorAction SilentlyContinue
           if ($leakedUserFiles) {
             $paths = ($leakedUserFiles | ForEach-Object { $_.FullName }) -join "`n"
-            throw "Berkas database atau dokumen pribadi ditemukan di paket installer:`n$paths"
+            throw "Berkas database/dokumen pribadi atau biner non-Windows ditemukan di paket installer:`n$paths"
           }
 
           # Smoke-test frozen uol-backend.exe in the exact installed layout without global PATH

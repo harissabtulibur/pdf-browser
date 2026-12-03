@@ -1,0 +1,40 @@
+name: Build All Platforms
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    uses: ./.github/workflows/build-windows.yml
+
+  android:
+    uses: ./.github/workflows/build-android.yml
+
+  verify-all:
+    needs: [ windows, android ]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify both Windows EXE and Android APK jobs succeeded
+        shell: bash
+        run: |
+          set -euo pipefail
+          WIN_RESULT="${{ needs.windows.result }}"
+          AND_RESULT="${{ needs.android.result }}"
+          echo "Windows build result: ${WIN_RESULT}"
+          echo "Android build result: ${AND_RESULT}"
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Universal Offline Library — Build All Summary"
+              echo "- **Windows Build (EXE)**: \`${WIN_RESULT}\` -> Artifact \`UniversalOfflineLibrary-Windows\` (\`installer/dist/UniversalOfflineLibrary-Setup.exe\`)"
+              echo "- **Android Build (APK)**: \`${AND_RESULT}\` -> Artifact \`UniversalOfflineLibrary-Android\` (\`android/dist/UniversalOfflineLibrary-Android.apk\`, \`UniversalOfflineLibrary-Android-debug.apk\`)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ "$WIN_RESULT" != "success" ] || [ "$AND_RESULT" != "success" ]; then
+            echo "Build All gagal: windows=${WIN_RESULT}, android=${AND_RESULT}" >&2
+            exit 1
+          fi

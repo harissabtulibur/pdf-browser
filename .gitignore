@@ -27,6 +27,13 @@ resources/ocr/dll/
 resources/ocr/tessdata/*.traineddata
 resources/ocr/ocr-bundle-manifest.json
 
+# Android Gradle build & downloaded offline tessdata
+android/.gradle/
+android/build/
+android/app/build/
+android/dist/
+android/app/src/main/assets/tessdata/*.traineddata
+
 # Personal library & databases (NEVER commit user documents, exports, or private DBs)
 *.db
 *.db-wal

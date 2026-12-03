@@ -1,0 +1,203 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Download & verify Android offline tessdata (ind + eng, tessdata_fast 4.1.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TESSDATA_DIR="android/app/src/main/assets/tessdata"
+          mkdir -p "$TESSDATA_DIR"
+
+          download_and_verify() {
+            local file="$1"
+            local expected_sha="$2"
+            local min_bytes="$3"
+            local url1="https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/${file}"
+            local url2="https://github.com/tesseract-ocr/tessdata_fast/raw/refs/tags/4.1.0/${file}"
+            local dest="${TESSDATA_DIR}/${file}"
+
+            if ! curl -fsSL --retry 3 --retry-delay 2 "$url1" -o "$dest"; then
+              curl -fsSL --retry 3 --retry-delay 2 "$url2" -o "$dest"
+            fi
+
+            local actual_size
+            actual_size=$(wc -c < "$dest")
+            if [ "$actual_size" -lt "$min_bytes" ]; then
+              echo "Ukuran ${file} terlalu kecil (${actual_size} bytes)." >&2
+              exit 1
+            fi
+
+            local actual_sha
+            actual_sha=$(sha256sum "$dest" | awk '{print $1}')
+            if [ "$actual_sha" != "$expected_sha" ]; then
+              echo "Verifikasi SHA-256 ${file} gagal. Diharapkan: ${expected_sha}, aktual: ${actual_sha}" >&2
+              exit 1
+            fi
+            echo "Terverifikasi ${dest} (${actual_size} bytes, sha256=${actual_sha})"
+          }
+
+          download_and_verify "ind.traineddata" "69786901da87ab8766c1ea7fbb10b28f2110c14da3f6c8f2735df131fba95d88" 800000
+          download_and_verify "eng.traineddata" "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2" 3500000
+
+      - name: Verify Phase 7 Android architecture & Windows isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if grep -q "android.permission.INTERNET" "$MANIFEST"; then
+            echo "Pelanggaran aturan offline: android.permission.INTERNET ditemukan di AndroidManifest.xml" >&2
+            exit 1
+          fi
+
+          required_sources=(
+            "android/gradle.properties"
+            "android/app/build.gradle.kts"
+            "android/app/src/main/res/xml/file_paths.xml"
+            "android/app/src/main/java/com/uol/library/MainActivity.kt"
+            "android/app/src/main/java/com/uol/library/ocr/AndroidTesseractOcrEngine.kt"
+            "android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt"
+            "android/app/src/main/java/com/uol/library/reader/ExternalPdfOpener.kt"
+            "android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt"
+          )
+          for src in "${required_sources[@]}"; do
+            if [ ! -f "$src" ]; then
+              echo "Berkas wajib Android tidak ditemukan: $src" >&2
+              exit 1
+            fi
+          done
+
+          grep -q "Cari di sini" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
+          grep -q "Buka PDF Asli" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
+          grep -q "ModalNavigationDrawer" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
+          grep -q "recoverInterruptedOcrJobs" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
+          grep -q "markRemainingJobsCancelled" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
+
+          leaked=$(find android -type f \( -name "*.exe" -o -name "*.dll" -o -name "*.db" -o -name "*.db-wal" -o -name "*.pdf" -o -name "*.epub" \) || true)
+          if [ -n "$leaked" ]; then
+            echo "Ditemukan biner Windows atau dokumen/database pribadi di android/:" >&2
+            echo "$leaked" >&2
+            exit 1
+          fi
+
+      - name: Compile Kotlin & build Android APKs (Debug + Release)
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle :app:compileDebugKotlin :app:compileReleaseKotlin :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK payloads (Tesseract4Android .so libs, tessdata, and Phase 7 code)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android/dist
+
+          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
+          DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$RELEASE_APK" ]; then
+            echo "Build Android gagal: $RELEASE_APK tidak ditemukan." >&2
+            exit 1
+          fi
+          if [ ! -f "$DEBUG_APK" ]; then
+            echo "Build Android gagal: $DEBUG_APK tidak ditemukan." >&2
+            exit 1
+          fi
+
+          cp "$RELEASE_APK" android/dist/UniversalOfflineLibrary-Android.apk
+          cp "$DEBUG_APK" android/dist/UniversalOfflineLibrary-Android-debug.apk
+
+          python3 - <<'PY'
+          import os
+          import zipfile
+          from pathlib import Path
+
+          apks = [
+              Path("android/dist/UniversalOfflineLibrary-Android.apk"),
+              Path("android/dist/UniversalOfflineLibrary-Android-debug.apk"),
+          ]
+
+          summary_lines = ["### Universal Offline Library — Android APK Build Summary"]
+
+          for apk_path in apks:
+              size_bytes = apk_path.stat().st_size
+              if size_bytes < 5 * 1024 * 1024:
+                  raise SystemExit(f"Ukuran APK tidak wajar ({size_bytes} bytes): {apk_path}")
+
+              with zipfile.ZipFile(apk_path, "r") as zf:
+                  names = zf.namelist()
+                  info_map = {zi.filename: zi for zi in zf.infolist()}
+
+                  for req in (
+                      "AndroidManifest.xml",
+                      "classes.dex",
+                      "assets/tessdata/ind.traineddata",
+                      "assets/tessdata/eng.traineddata",
+                  ):
+                      if req not in info_map:
+                          raise SystemExit(f"Komponen wajib hilang dari {apk_path.name}: {req}")
+
+                  # Confirm tessdata is stored uncompressed for offline extraction reliability
+                  for td in ("assets/tessdata/ind.traineddata", "assets/tessdata/eng.traineddata"):
+                      if info_map[td].compress_type != zipfile.ZIP_STORED:
+                          raise SystemExit(f"{td} di {apk_path.name} harus uncompressed (ZIP_STORED).")
+
+                  tess_so = [n for n in names if n.startswith("lib/") and "tesseract" in n.lower() and n.endswith(".so")]
+                  lept_so = [n for n in names if n.startswith("lib/") and "lept" in n.lower() and n.endswith(".so")]
+                  if not tess_so or not lept_so:
+                      raise SystemExit(
+                          f"Library native Tesseract4Android (.so) tidak ditemukan di {apk_path.name}. "
+                          f"Found lib/*.so: {[n for n in names if n.startswith('lib/')][:20]}"
+                      )
+
+                  forbidden = [
+                      n for n in names
+                      if n.lower().endswith((".exe", ".dll", ".db", ".db-wal", ".pdf", ".epub"))
+                  ]
+                  if forbidden:
+                      raise SystemExit(f"Berkas terlarang ditemukan dalam {apk_path.name}: {forbidden}")
+
+                  abis = sorted({n.split("/")[1] for n in tess_so if len(n.split("/")) >= 3})
+                  mb = round(size_bytes / (1024 * 1024), 2)
+                  print(f"Verified {apk_path} ({mb} MB) | ABIs: {abis} | tess_so={len(tess_so)} | lept_so={len(lept_so)}")
+                  summary_lines.append(f"- **{apk_path.name}**: **{mb} MB** (ABIs: `{', '.join(abis)}`)")
+
+          summary_lines.append("- **Bundled Android OCR**: `Tesseract4Android` native `.so` + `assets/tessdata/ind.traineddata` & `eng.traineddata`")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(summary_lines) + "\n")
+          PY
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniversalOfflineLibrary-Android
+          path: android/dist/*.apk
+          if-no-files-found: error
