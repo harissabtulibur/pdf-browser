@@ -7,6 +7,7 @@ import {
   EpubMetadataResponse,
   ExportFormat,
   ExportProgressSnapshot,
+  ExternalPdfOpenResult,
   FolderNode,
   ImportMode,
   ImportProgressSnapshot,
@@ -37,6 +38,7 @@ import {
   getDesktopRuntimeInfo,
   invokeDesktopBackend,
   isElectronDesktop,
+  openDesktopPdfAtPage,
   openDesktopReaderFileDialog,
   openDesktopWithDefaultReader,
   openDesktopWithSystemPicker,
@@ -117,7 +119,15 @@ interface RawBackendDocument {
     extracted_text: string;
     ocr_text?: string;
     extraction_status: 'TEXT_OK' | 'LOW_TEXT' | 'NO_TEXT' | 'ERROR';
-    ocr_status?: 'NONE' | 'PENDING' | 'DONE' | 'FAILED' | 'SKIPPED';
+    ocr_status?:
+      | 'NONE'
+      | 'PENDING'
+      | 'PROCESSING'
+      | 'DONE'
+      | 'COMPLETED'
+      | 'FAILED'
+      | 'CANCELLED'
+      | 'SKIPPED';
     is_ocr_candidate?: number;
     error_message?: string | null;
   }>;
@@ -155,6 +165,8 @@ interface RawBackendSearchResponse {
     format: 'PDF' | 'EPUB';
     folder_path: string;
     relative_path: string;
+    absolute_path?: string | null;
+    file_exists_on_disk?: boolean;
     indexing_status?: IndexingStatus;
     is_missing?: boolean;
     page_number?: number | null;
@@ -443,6 +455,15 @@ export const libraryBackendService = {
         documentId ? { document_id: Number(documentId) } : {},
       ),
     ),
+
+  pauseOcr: async (): Promise<IndexingProgressSnapshot> =>
+    mapProgress(await callBackend<RawBackendProgress>('pause_ocr')),
+
+  resumeOcr: async (): Promise<IndexingProgressSnapshot> =>
+    mapProgress(await callBackend<RawBackendProgress>('resume_ocr')),
+
+  cancelOcr: async (): Promise<IndexingProgressSnapshot> =>
+    mapProgress(await callBackend<RawBackendProgress>('cancel_ocr')),
 
   retryOcr: async (documentId?: string): Promise<IndexingProgressSnapshot> =>
     mapProgress(
@@ -930,7 +951,15 @@ export const libraryBackendService = {
       extracted_text: string;
       ocr_text?: string;
       extraction_status: 'TEXT_OK' | 'LOW_TEXT' | 'NO_TEXT' | 'ERROR';
-      ocr_status?: 'NONE' | 'PENDING' | 'DONE' | 'FAILED' | 'SKIPPED';
+      ocr_status?:
+        | 'NONE'
+        | 'PENDING'
+        | 'PROCESSING'
+        | 'DONE'
+        | 'COMPLETED'
+        | 'FAILED'
+        | 'CANCELLED'
+        | 'SKIPPED';
       error_message?: string | null;
     }>('get_pdf_page_text', {
       document_id: Number(documentId),
@@ -1592,6 +1621,8 @@ export const libraryBackendService = {
         format: item.format,
         folderPath: item.folder_path,
         relativePath: item.relative_path,
+        absolutePath: item.absolute_path ?? null,
+        fileExistsOnDisk: item.file_exists_on_disk,
         indexingStatus: item.indexing_status ?? 'COMPLETED',
         isMissing: Boolean(item.is_missing),
         pageNumber: item.page_number ?? undefined,
@@ -1656,6 +1687,35 @@ export const libraryBackendService = {
       ...(params.documentId && !params.filePath ? { documentId: Number(params.documentId) } : {}),
       ...(params.filePath ? { filePath: params.filePath } : {}),
     });
+  },
+
+  openPdfAtPage: async (params: {
+    documentId?: string;
+    filePath?: string;
+    pageNumber?: number;
+  }): Promise<ExternalPdfOpenResult | null> => {
+    if (!isElectronDesktop()) return null;
+    const targetPage = Math.max(1, Number(params.pageNumber || 1));
+    const res = await openDesktopPdfAtPage({
+      ...(params.documentId && !params.filePath ? { documentId: Number(params.documentId) } : {}),
+      ...(params.filePath ? { filePath: params.filePath } : {}),
+      pageNumber: targetPage,
+    });
+    if (!res) return null;
+    return {
+      ok: Boolean(res.ok),
+      launched: Boolean(res.launched),
+      pageNavigationSupported: Boolean(res.pageNavigationSupported),
+      noExternalViewer: Boolean(res.noExternalViewer),
+      viewerName: res.viewerName || 'Pembaca PDF OS',
+      targetPage: res.targetPage || targetPage,
+      filePath: res.filePath || params.filePath || '',
+      message:
+        res.message ||
+        (res.launched
+          ? `Membuka PDF asli pada Halaman ${res.targetPage || targetPage}.`
+          : 'Gagal membuka aplikasi pembaca PDF eksternal.'),
+    };
   },
 
   openWithSystemPicker: async (params: {

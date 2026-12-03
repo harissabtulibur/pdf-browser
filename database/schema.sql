@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS pages (
         extraction_status IN ('TEXT_OK', 'NO_TEXT', 'LOW_TEXT', 'ERROR')
     ),
     ocr_status TEXT NOT NULL CHECK (
-        ocr_status IN ('NONE', 'PENDING', 'DONE', 'FAILED', 'SKIPPED')
+        ocr_status IN ('NONE', 'PENDING', 'PROCESSING', 'DONE', 'COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')
     ) DEFAULT 'NONE',
     is_ocr_candidate INTEGER NOT NULL DEFAULT 0,
     error_message TEXT,
@@ -208,18 +208,20 @@ CREATE TRIGGER IF NOT EXISTS trg_content_chunks_au AFTER UPDATE ON content_chunk
     VALUES (new.id, new.chunk_text);
 END;
 
--- 11. ocr_jobs (persistent per-page offline OCR queue)
+-- 11. ocr_jobs (persistent per-page offline OCR queue & checkpoint)
 CREATE TABLE IF NOT EXISTS ocr_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
     language TEXT NOT NULL DEFAULT 'ind+eng',
     status TEXT NOT NULL CHECK (
-        status IN ('PENDING', 'PROCESSING', 'DONE', 'FAILED', 'SKIPPED')
+        status IN ('PENDING', 'PROCESSING', 'DONE', 'COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')
     ) DEFAULT 'PENDING',
+    attempt_count INTEGER NOT NULL DEFAULT 0,
     error_message TEXT,
     started_at TEXT,
     completed_at TEXT,
+    updated_at TEXT,
     UNIQUE (document_id, page_id)
 );
 

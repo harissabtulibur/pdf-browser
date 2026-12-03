@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('uolDesktop', {
     ipcRenderer.invoke('shell:openWithSystemPicker', params),
   revealInFolder: (params: { documentId?: number; filePath?: string }) =>
     ipcRenderer.invoke('shell:revealInFolder', params),
+  openPdfAtPage: (params: { documentId?: number; filePath?: string; pageNumber?: number }) =>
+    ipcRenderer.invoke('shell:openPdfAtPage', params),
   consumePendingExternalFile: () => ipcRenderer.invoke('app:consumePendingExternalFile'),
   onOpenExternalFile: (
     callback: (file: {
@@ -72,6 +74,7 @@ contextBridge.exposeInMainWorld('uolDesktop', {
     invoke('start_ocr', documentId !== undefined ? { document_id: documentId } : {}),
   pauseOcr: () => invoke('pause_ocr'),
   resumeOcr: () => invoke('resume_ocr'),
+  cancelOcr: () => invoke('cancel_ocr'),
   retryOcr: (documentId?: number) =>
     invoke('retry_ocr', documentId !== undefined ? { document_id: documentId } : {}),
   reindexDocument: (documentId: number) => invoke('reindex_document', { document_id: documentId }),

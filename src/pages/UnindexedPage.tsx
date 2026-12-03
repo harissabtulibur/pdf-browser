@@ -5,8 +5,11 @@ import {
   Copy,
   Download,
   FileSearch,
+  Pause,
+  Play,
   RefreshCw,
   ScanText,
+  Square,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -15,6 +18,7 @@ import { formatDateTimeId, isDocumentIndexed } from '../services/formatters';
 import {
   DocumentErrorItem,
   FolderNode,
+  IndexingProgressSnapshot,
   LibraryDocument,
   OcrCapabilities,
   ReaderTarget,
@@ -24,8 +28,13 @@ interface UnindexedPageProps {
   documents: LibraryDocument[];
   folders: FolderNode[];
   ocrCapabilities: OcrCapabilities;
+  indexingProgress?: IndexingProgressSnapshot;
   onOpenReader: (target: ReaderTarget) => void;
   onRetryIndex: (docId: string) => void;
+  onStartOcr?: () => void;
+  onPauseOcr?: () => void;
+  onResumeOcr?: () => void;
+  onCancelOcr?: () => void;
   onRetryOcr: (docId?: string) => void;
   onToggleNeedsReview: (docId: string) => void;
   onGetDocumentErrors: (docId: string) => Promise<DocumentErrorItem[]>;
@@ -46,8 +55,13 @@ export function UnindexedPage({
   documents,
   folders,
   ocrCapabilities,
+  indexingProgress,
   onOpenReader,
   onRetryIndex,
+  onStartOcr,
+  onPauseOcr,
+  onResumeOcr,
+  onCancelOcr,
   onRetryOcr,
   onToggleNeedsReview,
   onGetDocumentErrors,
@@ -224,6 +238,87 @@ export function UnindexedPage({
           </button>
         </div>
       </div>
+
+      {indexingProgress && (onStartOcr || onPauseOcr || onResumeOcr || onCancelOcr) && (
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4 text-xs dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center">
+          <div className="space-y-1">
+            <div className="font-semibold text-slate-900 dark:text-slate-100">
+              Kontrol Antrean &amp; Checkpoint OCR per Halaman
+            </div>
+            <p className="text-slate-600 dark:text-slate-400">
+              {indexingProgress.state === 'running' && indexingProgress.phase === 'ocr'
+                ? `Sedang memproses OCR: ${indexingProgress.currentDocument || 'antrean'} (Hal ${
+                    indexingProgress.currentPage || 1
+                  }) · ${indexingProgress.ocrProcessedPages ?? 0}/${
+                    indexingProgress.ocrTotalPages ?? 0
+                  } halaman`
+                : indexingProgress.state === 'paused' && indexingProgress.phase === 'ocr'
+                  ? `OCR dijeda pada ${indexingProgress.ocrProcessedPages ?? 0}/${
+                      indexingProgress.ocrTotalPages ?? 0
+                    } halaman. Hasil halaman yang sudah selesai tetap tersimpan aman.`
+                  : indexingProgress.state === 'cancelled'
+                    ? 'Antrean OCR dibatalkan. Halaman OCR sebelumnya, bookmark, catatan, dan riwayat tetap aman.'
+                    : 'Setiap halaman OCR dan entri FTS5 disimpan per halaman di library.db sehingga dapat dijeda, dibatalkan, dan dilanjutkan tanpa mengulang halaman yang sudah selesai.'}
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {onStartOcr && indexingProgress.state !== 'running' && (
+              <button
+                type="button"
+                onClick={() => {
+                  onStartOcr();
+                  setActionNotice('Antrean OCR dimulai dari halaman yang belum selesai.');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>Mulai OCR</span>
+              </button>
+            )}
+            {onPauseOcr &&
+              indexingProgress.state === 'running' &&
+              indexingProgress.phase === 'ocr' && (
+                <button
+                  type="button"
+                  onClick={onPauseOcr}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Pause className="h-3.5 w-3.5" />
+                  <span>Pause OCR</span>
+                </button>
+              )}
+            {onResumeOcr &&
+              (indexingProgress.state === 'paused' || indexingProgress.state === 'cancelled') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResumeOcr();
+                    setActionNotice('Melanjutkan OCR dari halaman yang tersisa.');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-sky-300 bg-sky-50 px-3 py-1.5 font-medium text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Lanjutkan OCR</span>
+                </button>
+              )}
+            {onCancelOcr &&
+              (indexingProgress.state === 'running' || indexingProgress.state === 'paused') &&
+              indexingProgress.phase === 'ocr' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCancelOcr();
+                    setActionNotice('Proses OCR dibatalkan. Checkpoint halaman tetap tersimpan.');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-white px-3 py-1.5 font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:bg-slate-950 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                >
+                  <Square className="h-3 w-3" />
+                  <span>Batalkan OCR</span>
+                </button>
+              )}
+          </div>
+        </div>
+      )}
 
       {!ocrCapabilities.ready && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">

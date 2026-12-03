@@ -10,7 +10,7 @@ from typing import Iterator
 
 logger = logging.getLogger("uol.database")
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 
 
 def _resolve_default_schema_dir() -> Path:
@@ -340,6 +340,90 @@ class LibraryDatabase:
             """
         )
 
+    def _upgrade_to_v6(self, conn: sqlite3.Connection) -> None:
+        """Idempotently expand pages.ocr_status and ocr_jobs.status CHECK constraints without touching user data."""
+        if self._table_exists(conn, "pages"):
+            pages_ddl_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='pages'"
+            ).fetchone()
+            pages_ddl = str(pages_ddl_row["sql"]) if pages_ddl_row and pages_ddl_row["sql"] else ""
+            if "'CANCELLED'" not in pages_ddl or "'PROCESSING'" not in pages_ddl:
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                conn.executescript(
+                    """
+                    CREATE TABLE pages_v6_tmp (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                        page_number INTEGER NOT NULL,
+                        extracted_text TEXT NOT NULL DEFAULT '',
+                        ocr_text TEXT NOT NULL DEFAULT '',
+                        extraction_status TEXT NOT NULL CHECK (
+                            extraction_status IN ('TEXT_OK', 'NO_TEXT', 'LOW_TEXT', 'ERROR')
+                        ),
+                        ocr_status TEXT NOT NULL CHECK (
+                            ocr_status IN ('NONE', 'PENDING', 'PROCESSING', 'DONE', 'COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')
+                        ) DEFAULT 'NONE',
+                        is_ocr_candidate INTEGER NOT NULL DEFAULT 0,
+                        error_message TEXT,
+                        UNIQUE (document_id, page_number)
+                    );
+                    INSERT INTO pages_v6_tmp (
+                        id, document_id, page_number, extracted_text, ocr_text,
+                        extraction_status, ocr_status, is_ocr_candidate, error_message
+                    )
+                    SELECT
+                        id, document_id, page_number, extracted_text, ocr_text,
+                        extraction_status, ocr_status, is_ocr_candidate, error_message
+                    FROM pages;
+                    DROP TABLE pages;
+                    ALTER TABLE pages_v6_tmp RENAME TO pages;
+                    CREATE INDEX IF NOT EXISTS idx_pages_document_page ON pages(document_id, page_number);
+                    """
+                )
+                conn.execute("PRAGMA foreign_keys = ON;")
+
+        if self._table_exists(conn, "ocr_jobs"):
+            self._ensure_column(conn, "ocr_jobs", "attempt_count", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "ocr_jobs", "updated_at", "TEXT")
+            jobs_ddl_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='ocr_jobs'"
+            ).fetchone()
+            jobs_ddl = str(jobs_ddl_row["sql"]) if jobs_ddl_row and jobs_ddl_row["sql"] else ""
+            if "'CANCELLED'" not in jobs_ddl or "'COMPLETED'" not in jobs_ddl:
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                conn.executescript(
+                    """
+                    CREATE TABLE ocr_jobs_v6_tmp (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                        page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+                        language TEXT NOT NULL DEFAULT 'ind+eng',
+                        status TEXT NOT NULL CHECK (
+                            status IN ('PENDING', 'PROCESSING', 'DONE', 'COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')
+                        ) DEFAULT 'PENDING',
+                        attempt_count INTEGER NOT NULL DEFAULT 0,
+                        error_message TEXT,
+                        started_at TEXT,
+                        completed_at TEXT,
+                        updated_at TEXT,
+                        UNIQUE (document_id, page_id)
+                    );
+                    INSERT INTO ocr_jobs_v6_tmp (
+                        id, document_id, page_id, language, status,
+                        attempt_count, error_message, started_at, completed_at, updated_at
+                    )
+                    SELECT
+                        id, document_id, page_id, language, status,
+                        COALESCE(attempt_count, 0), error_message, started_at, completed_at, updated_at
+                    FROM ocr_jobs;
+                    DROP TABLE ocr_jobs;
+                    ALTER TABLE ocr_jobs_v6_tmp RENAME TO ocr_jobs;
+                    CREATE INDEX IF NOT EXISTS idx_ocr_jobs_status ON ocr_jobs(status);
+                    CREATE INDEX IF NOT EXISTS idx_ocr_jobs_document_id ON ocr_jobs(document_id);
+                    """
+                )
+                conn.execute("PRAGMA foreign_keys = ON;")
+
     def initialize(self) -> int:
         """Open existing library.db (or create if absent) and apply pending migrations."""
         schema_file = self.schema_dir / "schema.sql"
@@ -357,6 +441,7 @@ class LibraryDatabase:
                 self._upgrade_to_v3(conn)
                 self._upgrade_to_v4(conn)
                 self._upgrade_to_v5(conn)
+                self._upgrade_to_v6(conn)
 
             applied_versions = {
                 row["version"]
@@ -379,6 +464,8 @@ class LibraryDatabase:
                                 self._upgrade_to_v4(conn)
                             elif ver_num == 5:
                                 self._upgrade_to_v5(conn)
+                            elif ver_num == 6:
+                                self._upgrade_to_v6(conn)
                             conn.executescript(migration_file.read_text(encoding="utf-8"))
 
             row = conn.execute("SELECT COALESCE(MAX(version), 0) AS ver FROM schema_version").fetchone()

@@ -261,6 +261,21 @@ def _build_shared_filters(params: SearchQuery) -> tuple[str, list[Any]]:
     return (" AND ".join(clauses) if clauses else "1=1"), args
 
 
+def _resolve_item_disk_path(root_dir: Path | None, rel_path: str) -> tuple[str | None, bool]:
+    """Resolve physical file path strictly inside active_library_root without touching symlinks or files."""
+    if root_dir is None or not rel_path:
+        return None, False
+    candidate = root_dir / rel_path
+    try:
+        resolved = candidate.resolve()
+        resolved.relative_to(root_dir)
+    except (OSError, ValueError):
+        return None, False
+    if resolved.is_symlink() or not resolved.is_file():
+        return None, False
+    return str(resolved), True
+
+
 def _check_db_readiness(conn: sqlite3.Connection) -> tuple[bool, int, int]:
     tables = {
         row["name"]
@@ -685,6 +700,23 @@ def search_documents(db: LibraryDatabase, params: SearchQuery) -> dict[str, Any]
 
         total = len(combined_items)
         paged = combined_items[offset : offset + limit]
+        root_str = db.get_setting("active_library_root", "")
+        root_dir: Path | None = None
+        if root_str and Path(root_str).is_dir():
+            try:
+                root_dir = Path(root_str).resolve()
+            except OSError:
+                root_dir = None
+
+        for item in paged:
+            if item.get("is_missing"):
+                item["absolute_path"] = None
+                item["file_exists_on_disk"] = False
+            else:
+                abs_path, exists = _resolve_item_disk_path(root_dir, str(item.get("relative_path") or ""))
+                item["absolute_path"] = abs_path
+                item["file_exists_on_disk"] = exists if root_dir is not None else not bool(item.get("is_missing"))
+
         return {
             "status": "ok" if total > 0 else "no_results",
             "db_ready": True,

@@ -15,6 +15,20 @@ export interface UolDesktopBridge {
   openReaderFileDialog?: () => Promise<ExternalReaderFileDescriptor | null>;
   openWithDefaultReader?: (params: { documentId?: number; filePath?: string }) => Promise<{ ok: boolean; filePath: string }>;
   openWithSystemPicker?: (params: { documentId?: number; filePath?: string }) => Promise<{ ok: boolean; filePath: string }>;
+  openPdfAtPage?: (params: {
+    documentId?: number;
+    filePath?: string;
+    pageNumber?: number;
+  }) => Promise<{
+    ok: boolean;
+    launched: boolean;
+    pageNavigationSupported: boolean;
+    noExternalViewer?: boolean;
+    viewerName: string;
+    targetPage: number;
+    filePath: string;
+    message?: string;
+  }>;
   revealInFolder?: (params: { documentId?: number; filePath?: string }) => Promise<{ ok: boolean; filePath: string }>;
   consumePendingExternalFile?: () => Promise<ExternalReaderFileDescriptor | null>;
   onOpenExternalFile?: (callback: (file: ExternalReaderFileDescriptor) => void) => () => void;
@@ -36,6 +50,7 @@ export interface UolDesktopBridge {
   startOcr?: (documentId?: number) => Promise<unknown>;
   pauseOcr?: () => Promise<unknown>;
   resumeOcr?: () => Promise<unknown>;
+  cancelOcr?: () => Promise<unknown>;
   retryOcr?: (documentId?: number) => Promise<unknown>;
   reindexDocument?: (documentId: number) => Promise<unknown>;
   getDocumentErrors?: (documentId: number) => Promise<unknown>;
@@ -168,6 +183,26 @@ export async function openDesktopWithSystemPicker(params: {
 }): Promise<{ ok: boolean; filePath: string } | null> {
   if (window.uolDesktop?.openWithSystemPicker) {
     return window.uolDesktop.openWithSystemPicker(params);
+  }
+  return null;
+}
+
+export async function openDesktopPdfAtPage(params: {
+  documentId?: number;
+  filePath?: string;
+  pageNumber?: number;
+}): Promise<{
+  ok: boolean;
+  launched: boolean;
+  pageNavigationSupported: boolean;
+  noExternalViewer?: boolean;
+  viewerName: string;
+  targetPage: number;
+  filePath: string;
+  message?: string;
+} | null> {
+  if (window.uolDesktop?.openPdfAtPage) {
+    return window.uolDesktop.openPdfAtPage(params);
   }
   return null;
 }

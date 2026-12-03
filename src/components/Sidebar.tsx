@@ -29,6 +29,7 @@ interface SidebarProps {
   };
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  desktopCollapsed?: boolean;
   isDesktopMode?: boolean;
 }
 
@@ -45,6 +46,7 @@ export function Sidebar({
   counts,
   mobileOpen,
   onCloseMobile,
+  desktopCollapsed = false,
   isDesktopMode = false,
 }: SidebarProps) {
   const primaryItems: NavItemConfig[] = [
@@ -126,10 +128,16 @@ export function Sidebar({
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-150 dark:border-slate-800 dark:bg-slate-900 lg:static lg:translate-x-0 ${
-          mobileOpen ? 'translate-x-0' : '-translate-x-full'
+        aria-hidden={desktopCollapsed && typeof window !== 'undefined' && window.innerWidth >= 1024}
+        className={`fixed inset-y-0 left-0 z-40 flex shrink-0 flex-col border-r border-slate-200 bg-white transition-[width,transform,opacity] duration-200 ease-out dark:border-slate-800 dark:bg-slate-900 lg:static lg:translate-x-0 ${
+          mobileOpen ? 'w-64 translate-x-0' : 'w-64 -translate-x-full'
+        } ${
+          desktopCollapsed
+            ? 'lg:pointer-events-none lg:w-0 lg:overflow-hidden lg:border-r-0 lg:opacity-0'
+            : 'lg:w-64 lg:opacity-100'
         }`}
       >
+        <div className="flex h-full w-64 shrink-0 flex-col">
         <div className="flex h-16 items-center justify-between border-b border-slate-200 px-4 dark:border-slate-800">
           <button
             type="button"
@@ -171,6 +179,7 @@ export function Sidebar({
               ? 'Backend Python lokal & SQLite FTS5 terhubung.'
               : 'Mesin desktop Python + SQLite FTS5 tersedia pada folder proyek lokal.'}
           </div>
+        </div>
         </div>
       </aside>
     </>

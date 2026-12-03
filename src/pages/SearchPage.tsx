@@ -23,6 +23,7 @@ import { getMatchTypeMeta, isDocumentIndexed } from '../services/formatters';
 import { libraryBackendService } from '../services/libraryBackendService';
 import { runDemoSearchPayload } from '../services/searchService';
 import {
+  ExternalPdfOpenResult,
   FolderNode,
   IndexingProgressSnapshot,
   IndexingStatus,
@@ -49,6 +50,12 @@ interface SearchPageProps {
   onDeleteSearchHistory: (id: string) => void;
   onClearSearchHistory: () => void;
   onOpenReader: (target: ReaderTarget) => void;
+  onOpenPdfAtPage?: (target: {
+    documentId: string;
+    pageNumber?: number;
+    absolutePath?: string | null;
+    fileExistsOnDisk?: boolean;
+  }) => Promise<ExternalPdfOpenResult>;
   onOpenWithDefaultReader?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
   onOpenWithSystemPicker?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
   onRevealInFolder?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
@@ -78,6 +85,7 @@ export function SearchPage({
   onDeleteSearchHistory,
   onClearSearchHistory,
   onOpenReader,
+  onOpenPdfAtPage,
   onOpenWithDefaultReader,
   onOpenWithSystemPicker,
   onRevealInFolder,
@@ -99,6 +107,12 @@ export function SearchPage({
   const [desktopLoading, setDesktopLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [openingExternalId, setOpeningExternalId] = useState<string | null>(null);
+  const [externalPdfNotice, setExternalPdfNotice] = useState<{
+    documentId: string;
+    title: string;
+    result: ExternalPdfOpenResult;
+  } | null>(null);
 
   const requestSeqRef = useRef(0);
 
@@ -246,11 +260,11 @@ export function SearchPage({
             />
             <input
               type="search"
+              inputMode="search"
               value={initialQuery}
               onChange={(e) => handleQueryInputChange(e.target.value)}
-              placeholder='Cari kata, beberapa kata, frasa ("..."), judul, penulis, folder, atau nama file...'
-              autoFocus
-              className="w-full rounded-lg border border-slate-300 bg-white py-3.5 pr-4 pl-12 text-base text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-slate-300"
+              placeholder="Cari di sini"
+              className="w-full rounded-lg border border-slate-300 bg-white py-3.5 pr-4 pl-12 text-base text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:placeholder:text-transparent dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-slate-300"
             />
           </div>
           <button
@@ -292,6 +306,44 @@ export function SearchPage({
       {actionFeedback && (
         <div className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
           {actionFeedback}
+        </div>
+      )}
+
+      {externalPdfNotice && (
+        <div
+          role="status"
+          className="flex flex-col justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100 sm:flex-row sm:items-center"
+        >
+          <div className="space-y-1">
+            <div className="font-semibold">
+              Buka PDF Asli — {externalPdfNotice.title} (Target: Halaman {externalPdfNotice.result.targetPage})
+            </div>
+            <p className="leading-relaxed">{externalPdfNotice.result.message}</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenReader({
+                  documentId: externalPdfNotice.documentId,
+                  pageNumber: externalPdfNotice.result.targetPage,
+                  highlightQuery: initialQuery,
+                  skipResumePrompt: true,
+                });
+                setExternalPdfNotice(null);
+              }}
+              className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200"
+            >
+              Buka Halaman {externalPdfNotice.result.targetPage} di Aplikasi Internal
+            </button>
+            <button
+              type="button"
+              onClick={() => setExternalPdfNotice(null)}
+              className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200"
+            >
+              Tutup
+            </button>
+          </div>
         </div>
       )}
 
@@ -780,12 +832,60 @@ export function SearchPage({
                         }
                         className="shrink-0 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold tracking-wide whitespace-nowrap text-slate-900 hover:bg-slate-900 hover:text-white dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-100 dark:hover:text-slate-950"
                       >
-                        {item.isFallbackMatch
-                          ? 'BUKA DOKUMEN'
-                          : item.format === 'PDF'
-                            ? 'BUKA HALAMAN'
+                        {item.format === 'PDF'
+                          ? 'Buka di Aplikasi Internal'
+                          : item.isFallbackMatch
+                            ? 'BUKA DOKUMEN'
                             : 'BUKA BAGIAN'}
                       </button>
+
+                      {item.format === 'PDF' && onOpenPdfAtPage && (
+                        <button
+                          type="button"
+                          disabled={
+                            Boolean(item.isMissing) ||
+                            item.fileExistsOnDisk === false ||
+                            openingExternalId === item.id
+                          }
+                          onClick={() => {
+                            const targetPdfPage = Math.max(
+                              1,
+                              item.isFallbackMatch ? 1 : item.pageNumber ?? 1,
+                            );
+                            setOpeningExternalId(item.id);
+                            void onOpenPdfAtPage({
+                              documentId: item.documentId,
+                              pageNumber: targetPdfPage,
+                              absolutePath: item.absolutePath,
+                              fileExistsOnDisk: item.fileExistsOnDisk,
+                            })
+                              .then((res) => {
+                                setActionFeedback(res.message);
+                                if (!res.ok || !res.pageNavigationSupported) {
+                                  setExternalPdfNotice({
+                                    documentId: item.documentId,
+                                    title: item.title,
+                                    result: res,
+                                  });
+                                } else {
+                                  setExternalPdfNotice(null);
+                                }
+                              })
+                              .finally(() => {
+                                setOpeningExternalId((curr) => (curr === item.id ? null : curr));
+                              });
+                          }}
+                          title={`Buka file PDF asli langsung menuju Halaman ${
+                            item.isFallbackMatch ? 1 : item.pageNumber ?? 1
+                          } di pembaca PDF eksternal tanpa mengubah file`}
+                          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-slate-800 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {openingExternalId === item.id ? 'Membuka...' : 'Buka PDF Asli'}
+                          </span>
+                        </button>
+                      )}
 
                       {!item.isMissing && (onOpenWithSystemPicker || onOpenWithDefaultReader || onRevealInFolder) && (
                         <div className="flex items-center gap-1.5">

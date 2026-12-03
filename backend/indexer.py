@@ -156,10 +156,25 @@ class LibraryIndexer:
         if self.progress.state == "paused":
             return self._update_progress(state="running")
         if self._worker_thread is None or not self._worker_thread.is_alive():
+            if self.progress.phase == "ocr":
+                return self.resume_ocr_async()
             root_str = self.db.get_setting("active_library_root", "")
             if root_str and Path(root_str).is_dir():
                 return self.start_async(root_str, resume_only=True)
         return self.get_progress()
+
+    def resume_ocr_async(
+        self,
+        document_id: int | None = None,
+        retry_failed: bool = False,
+    ) -> IndexingProgress:
+        """Resume paused OCR worker or restart offline OCR queue from saved checkpoints."""
+        self._pause_event.set()
+        if self._worker_thread and self._worker_thread.is_alive():
+            if self.progress.state == "paused":
+                return self._update_progress(state="running", phase="ocr")
+            return self.get_progress()
+        return self.start_ocr_async(document_id=document_id, retry_failed=retry_failed)
 
     def request_cancel(self) -> IndexingProgress:
         self._cancel_requested = True
@@ -167,6 +182,48 @@ class LibraryIndexer:
         if self.progress.state in ("running", "paused"):
             return self._update_progress(state="cancelled")
         return self.get_progress()
+
+    def recover_interrupted_ocr_jobs(self, document_id: int | None = None) -> dict[str, int]:
+        """Reset stale PROCESSING states after crash/power-loss without removing saved OCR/user data."""
+        doc_filter = "AND document_id = ?" if document_id is not None else ""
+        args: tuple[object, ...] = (document_id,) if document_id is not None else ()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self.db.connect() as conn:
+            cur_jobs = conn.execute(
+                f"""
+                UPDATE ocr_jobs
+                SET status = 'PENDING', updated_at = ?
+                WHERE status = 'PROCESSING' {doc_filter}
+                """,
+                (now_iso, *args),
+            )
+            cur_pages = conn.execute(
+                f"""
+                UPDATE pages
+                SET ocr_status = 'PENDING'
+                WHERE ocr_status = 'PROCESSING' {doc_filter}
+                """,
+                args,
+            )
+            doc_rows = conn.execute(
+                f"""
+                SELECT DISTINCT id
+                FROM documents
+                WHERE (indexing_status = 'OCR_PROCESSING' OR ocr_status = 'RUNNING')
+                {"AND id = ?" if document_id is not None else ""}
+                """,
+                args,
+            ).fetchall()
+
+        cfg_hash = load_ocr_settings(self.db).config_hash()
+        for row in doc_rows:
+            self._finalize_document_after_ocr(int(row["id"]), cfg_hash)
+
+        return {
+            "recovered_jobs": int(cur_jobs.rowcount or 0),
+            "recovered_pages": int(cur_pages.rowcount or 0),
+            "recovered_documents": len(doc_rows),
+        }
 
     def stop_and_reset(self, timeout_seconds: float = 5.0) -> bool:
         """Cancel any active worker thread, wait for completion, and reset progress state."""
@@ -799,6 +856,7 @@ class LibraryIndexer:
         from_parent_pipeline: bool = False,
     ) -> IndexingProgress:
         """Process queued offline OCR jobs page-by-page without holding whole PDFs in RAM."""
+        self.recover_interrupted_ocr_jobs(document_id=document_id)
         ocr_settings = load_ocr_settings(self.db)
         if self._start_time is None:
             self._start_time = time.monotonic()
@@ -815,18 +873,40 @@ class LibraryIndexer:
             return self.get_progress()
         root = Path(root_str).resolve()
 
-        status_filter = "('PENDING', 'PROCESSING', 'FAILED')" if retry_failed else "('PENDING', 'PROCESSING')"
+        status_filter = (
+            "('PENDING', 'PROCESSING', 'CANCELLED', 'FAILED')"
+            if retry_failed
+            else "('PENDING', 'PROCESSING', 'CANCELLED')"
+        )
         doc_clause = "AND j.document_id = ?" if document_id is not None else ""
         doc_args = [document_id] if document_id is not None else []
+        now_iso = datetime.now(timezone.utc).isoformat()
 
         with self.db.connect() as conn:
             if retry_failed:
                 reset_sql = f"""
-                    UPDATE ocr_jobs SET status = 'PENDING', error_message = NULL
-                    WHERE status IN ('FAILED', 'PROCESSING')
+                    UPDATE ocr_jobs SET status = 'PENDING', error_message = NULL, updated_at = ?
+                    WHERE status IN ('FAILED', 'PROCESSING', 'CANCELLED')
                     {"AND document_id = ?" if document_id is not None else ""}
                 """
-                conn.execute(reset_sql, doc_args)
+                conn.execute(reset_sql, [now_iso, *doc_args])
+            else:
+                conn.execute(
+                    f"""
+                    UPDATE ocr_jobs SET status = 'PENDING', updated_at = ?
+                    WHERE status = 'CANCELLED'
+                    {"AND document_id = ?" if document_id is not None else ""}
+                    """,
+                    [now_iso, *doc_args],
+                )
+                conn.execute(
+                    f"""
+                    UPDATE pages SET ocr_status = 'PENDING'
+                    WHERE ocr_status = 'CANCELLED'
+                    {"AND document_id = ?" if document_id is not None else ""}
+                    """,
+                    doc_args,
+                )
 
             jobs = conn.execute(
                 f"""
@@ -837,6 +917,8 @@ class LibraryIndexer:
                     d.relative_path,
                     p.page_number,
                     p.extracted_text,
+                    p.ocr_text AS existing_ocr_text,
+                    p.ocr_status AS page_ocr_status,
                     p.extraction_status
                 FROM ocr_jobs j
                 JOIN documents d ON d.id = j.document_id
@@ -861,15 +943,47 @@ class LibraryIndexer:
                 )
             return self.get_progress()
 
-        jobs_by_doc: dict[int, list[dict]] = {}
+        pending_jobs: list[dict] = []
+        skipped_completed_docs: set[int] = set()
         for row in jobs:
             item = dict(row)
+            page_ocr_done = item.get("page_ocr_status") in ("DONE", "COMPLETED") and bool(
+                str(item.get("existing_ocr_text") or "").strip()
+            )
+            if not retry_failed and page_ocr_done:
+                with self.db.connect() as conn:
+                    conn.execute(
+                        "UPDATE ocr_jobs SET status = 'COMPLETED', error_message = NULL, updated_at = ? WHERE id = ?",
+                        (now_iso, int(item["job_id"])),
+                    )
+                skipped_completed_docs.add(int(item["document_id"]))
+                continue
+            pending_jobs.append(item)
+
+        cfg_hash = ocr_settings.config_hash()
+        for done_doc_id in skipped_completed_docs:
+            self._finalize_document_after_ocr(done_doc_id, cfg_hash)
+
+        if not pending_jobs:
+            if not from_parent_pipeline:
+                self._update_progress(
+                    state="completed",
+                    phase="completed",
+                    ocr_total_pages=0,
+                    ocr_processed_pages=0,
+                    current_document="",
+                    current_page=0,
+                )
+            return self.get_progress()
+
+        jobs_by_doc: dict[int, list[dict]] = {}
+        for item in pending_jobs:
             jobs_by_doc.setdefault(int(item["document_id"]), []).append(item)
 
         self._update_progress(
             state="running",
             phase="ocr",
-            ocr_total_pages=len(jobs),
+            ocr_total_pages=len(pending_jobs),
             ocr_processed_pages=0,
             ocr_succeeded_pages=0,
             ocr_failed_pages=0,
@@ -911,81 +1025,106 @@ class LibraryIndexer:
                 self._update_progress(state="completed", phase="completed", current_document="")
             return self.get_progress()
 
-        cfg_hash = ocr_settings.config_hash()
+        processed_doc_ids: set[int] = set()
 
         for doc_id, doc_jobs in jobs_by_doc.items():
             self._pause_event.wait()
             if self._cancel_requested:
+                self._mark_remaining_jobs_cancelled(list(jobs_by_doc.keys()), processed_doc_ids, cfg_hash)
                 self._update_progress(state="cancelled", current_document="", current_page=0)
                 return self.get_progress()
 
             rel_path = doc_jobs[0]["relative_path"]
-            abs_pdf = (root / rel_path).resolve()
-            if not str(abs_pdf).startswith(str(root)) or not abs_pdf.is_file():
-                self._mark_document_failed(
-                    rel_path,
-                    "Berkas PDF tidak ditemukan atau di luar folder koleksi saat OCR.",
-                    error_type="OCR_FILE_MISSING",
-                )
-                continue
-
-            now_iso = datetime.now(timezone.utc).isoformat()
-            with self.db.connect() as conn:
-                conn.execute(
-                    """
-                    UPDATE documents
-                    SET indexing_status = 'OCR_PROCESSING', ocr_status = 'RUNNING',
-                        job_status = 'PROCESSING', last_attempt_at = ?
-                    WHERE id = ?
-                    """,
-                    (now_iso, doc_id),
-                )
-
-            def _run_page_ocr(job_row: dict) -> tuple[dict, str | None, str | None]:
-                try:
-                    txt = ocr_pdf_page(
-                        abs_pdf,
-                        int(job_row["page_number"]),
-                        language=effective_lang,
-                        dpi=ocr_settings.dpi,
-                        tesseract_cmd=self.tesseract_cmd,
+            try:
+                abs_pdf = (root / rel_path).resolve()
+                if not str(abs_pdf).startswith(str(root)) or not abs_pdf.is_file():
+                    self._mark_document_failed(
+                        rel_path,
+                        "Berkas PDF tidak ditemukan atau di luar folder koleksi saat OCR.",
+                        error_type="OCR_FILE_MISSING",
                     )
-                    return job_row, txt, None
-                except Exception as exc:
-                    return job_row, None, str(exc)
+                    processed_doc_ids.add(doc_id)
+                    continue
 
-            if ocr_settings.parallel_workers <= 1:
-                for job_row in doc_jobs:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                with self.db.connect() as conn:
+                    conn.execute(
+                        """
+                        UPDATE documents
+                        SET indexing_status = 'OCR_PROCESSING', ocr_status = 'RUNNING',
+                            job_status = 'PROCESSING', last_attempt_at = ?
+                        WHERE id = ?
+                        """,
+                        (now_iso, doc_id),
+                    )
+
+                def _run_page_ocr(job_row: dict, pdf_file: Path = abs_pdf) -> tuple[dict, str | None, str | None]:
                     self._pause_event.wait()
                     if self._cancel_requested:
-                        break
-                    self._update_progress(
-                        current_document=rel_path,
-                        current_page=int(job_row["page_number"]),
-                    )
-                    j_row, txt, err_msg = _run_page_ocr(job_row)
-                    self._persist_page_ocr_result(doc_id, j_row, txt, err_msg, effective_lang)
-                    self._bump_ocr_progress(rel_path, err_msg)
-                    if on_progress:
-                        on_progress(self.get_progress())
-            else:
-                with ThreadPoolExecutor(max_workers=ocr_settings.parallel_workers) as pool:
-                    futures = [pool.submit(_run_page_ocr, j) for j in doc_jobs]
-                    for fut in as_completed(futures):
+                        return job_row, "__CANCELLED__", None
+                    self._mark_page_ocr_processing(job_row)
+                    try:
+                        txt = ocr_pdf_page(
+                            pdf_file,
+                            int(job_row["page_number"]),
+                            language=effective_lang,
+                            dpi=ocr_settings.dpi,
+                            tesseract_cmd=self.tesseract_cmd,
+                        )
+                        return job_row, txt, None
+                    except Exception as exc:
+                        return job_row, None, str(exc)
+
+                if ocr_settings.parallel_workers <= 1:
+                    for job_row in doc_jobs:
                         self._pause_event.wait()
                         if self._cancel_requested:
                             break
-                        j_row, txt, err_msg = fut.result()
                         self._update_progress(
                             current_document=rel_path,
-                            current_page=int(j_row["page_number"]),
+                            current_page=int(job_row["page_number"]),
                         )
+                        j_row, txt, err_msg = _run_page_ocr(job_row)
+                        if txt == "__CANCELLED__":
+                            self._mark_single_job_cancelled(j_row)
+                            break
                         self._persist_page_ocr_result(doc_id, j_row, txt, err_msg, effective_lang)
                         self._bump_ocr_progress(rel_path, err_msg)
                         if on_progress:
                             on_progress(self.get_progress())
+                else:
+                    with ThreadPoolExecutor(max_workers=ocr_settings.parallel_workers) as pool:
+                        futures = [pool.submit(_run_page_ocr, j) for j in doc_jobs]
+                        for fut in as_completed(futures):
+                            j_row, txt, err_msg = fut.result()
+                            if txt == "__CANCELLED__":
+                                self._mark_single_job_cancelled(j_row)
+                                continue
+                            self._update_progress(
+                                current_document=rel_path,
+                                current_page=int(j_row["page_number"]),
+                            )
+                            self._persist_page_ocr_result(doc_id, j_row, txt, err_msg, effective_lang)
+                            self._bump_ocr_progress(rel_path, err_msg)
+                            if on_progress:
+                                on_progress(self.get_progress())
 
-            self._finalize_document_after_ocr(doc_id, cfg_hash)
+                if self._cancel_requested:
+                    self._mark_document_unfinished_jobs_cancelled(doc_id)
+                self._finalize_document_after_ocr(doc_id, cfg_hash)
+                processed_doc_ids.add(doc_id)
+
+                if self._cancel_requested:
+                    self._mark_remaining_jobs_cancelled(list(jobs_by_doc.keys()), processed_doc_ids, cfg_hash)
+                    self._update_progress(state="cancelled", current_document="", current_page=0)
+                    return self.get_progress()
+            except Exception as exc:
+                logger.exception("Kesalahan tak terduga saat OCR dokumen %s", rel_path)
+                self._mark_document_failed(rel_path, str(exc), error_type="OCR_DOCUMENT_ERROR")
+                self._update_progress(
+                    errors=[*self.progress.errors, f"OCR {rel_path}: {exc}"],
+                )
+                processed_doc_ids.add(doc_id)
 
         if not from_parent_pipeline:
             final_state = "cancelled" if self._cancel_requested else "completed"
@@ -998,6 +1137,104 @@ class LibraryIndexer:
                 elapsed_seconds=elapsed,
             )
         return self.get_progress()
+
+    def _mark_page_ocr_processing(self, job_row: dict) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        page_id = int(job_row["page_id"])
+        job_id = int(job_row["job_id"])
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE pages SET ocr_status = 'PROCESSING' WHERE id = ?",
+                (page_id,),
+            )
+            conn.execute(
+                """
+                UPDATE ocr_jobs
+                SET status = 'PROCESSING',
+                    started_at = COALESCE(started_at, ?),
+                    updated_at = ?,
+                    attempt_count = COALESCE(attempt_count, 0) + 1
+                WHERE id = ?
+                """,
+                (now_iso, now_iso, job_id),
+            )
+
+    def _mark_single_job_cancelled(self, job_row: dict) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                UPDATE ocr_jobs
+                SET status = 'CANCELLED', updated_at = ?
+                WHERE id = ? AND status IN ('PENDING', 'PROCESSING')
+                """,
+                (now_iso, int(job_row["job_id"])),
+            )
+            conn.execute(
+                """
+                UPDATE pages
+                SET ocr_status = 'CANCELLED'
+                WHERE id = ? AND ocr_status IN ('PENDING', 'PROCESSING')
+                """,
+                (int(job_row["page_id"]),),
+            )
+
+    def _mark_document_unfinished_jobs_cancelled(self, doc_id: int) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                UPDATE ocr_jobs
+                SET status = 'CANCELLED', updated_at = ?
+                WHERE document_id = ? AND status IN ('PENDING', 'PROCESSING')
+                """,
+                (now_iso, doc_id),
+            )
+            conn.execute(
+                """
+                UPDATE pages
+                SET ocr_status = 'CANCELLED'
+                WHERE document_id = ? AND ocr_status IN ('PENDING', 'PROCESSING')
+                """,
+                (doc_id,),
+            )
+
+    def _mark_remaining_jobs_cancelled(
+        self, all_doc_ids: list[int], already_done_doc_ids: set[int], cfg_hash: str
+    ) -> None:
+        for rem_doc_id in all_doc_ids:
+            if rem_doc_id in already_done_doc_ids:
+                continue
+            self._mark_document_unfinished_jobs_cancelled(rem_doc_id)
+            self._finalize_document_after_ocr(rem_doc_id, cfg_hash)
+
+    def _refresh_document_page_counters_tx(self, conn, doc_id: int) -> None:
+        """Incrementally update per-document OCR page counters right after each page checkpoint."""
+        counts = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN ocr_status IN ('DONE', 'COMPLETED') AND LENGTH(TRIM(ocr_text)) > 0 THEN 1 ELSE 0 END), 0) AS ocr_pages,
+                COALESCE(SUM(CASE WHEN ocr_status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failed_ocr_pages,
+                COALESCE(SUM(CASE WHEN ocr_status IN ('PENDING', 'PROCESSING', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS pending_pages
+            FROM pages
+            WHERE document_id = ?
+            """,
+            (doc_id,),
+        ).fetchone()
+        if counts:
+            conn.execute(
+                """
+                UPDATE documents
+                SET ocr_pages = ?, failed_ocr_pages = ?, pending_pages = ?
+                WHERE id = ?
+                """,
+                (
+                    int(counts["ocr_pages"]),
+                    int(counts["failed_ocr_pages"]),
+                    int(counts["pending_pages"]),
+                    doc_id,
+                ),
+            )
 
     def _bump_ocr_progress(self, rel_path: str, err_msg: str | None) -> None:
         if err_msg:
@@ -1025,6 +1262,12 @@ class LibraryIndexer:
         job_id = int(job_row["job_id"])
         existing_text = str(job_row.get("extracted_text") or "")
 
+        if ocr_text == "__CANCELLED__":
+            self._mark_single_job_cancelled(job_row)
+            with self.db.connect() as conn:
+                self._refresh_document_page_counters_tx(conn, doc_id)
+            return
+
         with self.db.connect() as conn:
             # Remove prior OCR chunks for this page before saving fresh ones
             conn.execute(
@@ -1043,10 +1286,10 @@ class LibraryIndexer:
                 conn.execute(
                     """
                     UPDATE ocr_jobs
-                    SET status = 'FAILED', error_message = ?, language = ?, completed_at = ?
+                    SET status = 'FAILED', error_message = ?, language = ?, completed_at = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (err_msg, language, now_iso, job_id),
+                    (err_msg, language, now_iso, now_iso, job_id),
                 )
                 self._log_error(
                     conn,
@@ -1055,13 +1298,14 @@ class LibraryIndexer:
                     f"Halaman {job_row['page_number']}: {err_msg}",
                     page_id=page_id,
                 )
+                self._refresh_document_page_counters_tx(conn, doc_id)
                 return
 
             cleaned = (ocr_text or "").strip()
             conn.execute(
                 """
                 UPDATE pages
-                SET ocr_text = ?, ocr_status = 'DONE', error_message = NULL
+                SET ocr_text = ?, ocr_status = 'COMPLETED', error_message = NULL
                 WHERE id = ?
                 """,
                 (cleaned, page_id),
@@ -1069,10 +1313,10 @@ class LibraryIndexer:
             conn.execute(
                 """
                 UPDATE ocr_jobs
-                SET status = 'DONE', error_message = NULL, language = ?, completed_at = ?
+                SET status = 'COMPLETED', error_message = NULL, language = ?, completed_at = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (language, now_iso, job_id),
+                (language, now_iso, now_iso, job_id),
             )
             if cleaned and not _is_redundant_ocr(existing_text, cleaned):
                 for start_off, end_off, snippet in chunk_text(cleaned, self.chunk_size):
@@ -1084,6 +1328,7 @@ class LibraryIndexer:
                         """,
                         (doc_id, page_id, snippet, start_off, end_off),
                     )
+            self._refresh_document_page_counters_tx(conn, doc_id)
 
     def _finalize_document_after_ocr(self, doc_id: int, cfg_hash: str) -> None:
         """Compute exact post-OCR page metrics and enforce strict completion rules."""
@@ -1094,10 +1339,11 @@ class LibraryIndexer:
                 SELECT
                     COUNT(*) AS total_pages,
                     COALESCE(SUM(CASE WHEN extraction_status IN ('TEXT_OK', 'LOW_TEXT') THEN 1 ELSE 0 END), 0) AS extracted_pages,
-                    COALESCE(SUM(CASE WHEN ocr_status = 'DONE' AND LENGTH(TRIM(ocr_text)) > 0 THEN 1 ELSE 0 END), 0) AS ocr_pages,
+                    COALESCE(SUM(CASE WHEN ocr_status IN ('DONE', 'COMPLETED') AND LENGTH(TRIM(ocr_text)) > 0 THEN 1 ELSE 0 END), 0) AS ocr_pages,
                     COALESCE(SUM(CASE WHEN extraction_status = 'ERROR' THEN 1 ELSE 0 END), 0) AS failed_extract_pages,
                     COALESCE(SUM(CASE WHEN ocr_status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failed_ocr_pages,
-                    COALESCE(SUM(CASE WHEN ocr_status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pending_pages
+                    COALESCE(SUM(CASE WHEN ocr_status IN ('PENDING', 'PROCESSING') THEN 1 ELSE 0 END), 0) AS active_pending_pages,
+                    COALESCE(SUM(CASE WHEN ocr_status = 'CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelled_pages
                 FROM pages
                 WHERE document_id = ?
                 """,
@@ -1109,9 +1355,24 @@ class LibraryIndexer:
             ocr_pages = int(counts["ocr_pages"])
             failed_extract_pages = int(counts["failed_extract_pages"])
             failed_ocr_pages = int(counts["failed_ocr_pages"])
-            pending_pages = int(counts["pending_pages"])
+            active_pending_pages = int(counts["active_pending_pages"])
+            cancelled_pages = int(counts["cancelled_pages"])
+            pending_pages = active_pending_pages + cancelled_pages
 
-            if pending_pages > 0:
+            if cancelled_pages > 0 and active_pending_pages == 0:
+                if extracted_pages + ocr_pages > 0:
+                    doc_status = IndexingStatus.PARTIAL
+                    job_status = JobStatus.PARTIAL
+                    ocr_status = OcrStatus.PARTIAL if ocr_pages > 0 else OcrStatus.PENDING
+                else:
+                    doc_status = IndexingStatus.OCR_PENDING
+                    job_status = JobStatus.QUEUED
+                    ocr_status = OcrStatus.PENDING
+                msg = (
+                    f"OCR dijeda/dibatalkan: {extracted_pages} halaman teks, {ocr_pages} halaman OCR tersimpan, "
+                    f"{cancelled_pages} halaman menunggu lanjutan OCR."
+                )
+            elif active_pending_pages > 0:
                 doc_status = IndexingStatus.OCR_PENDING
                 job_status = JobStatus.PROCESSING
                 ocr_status = OcrStatus.PENDING

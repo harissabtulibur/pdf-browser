@@ -240,7 +240,7 @@ class LibraryManager:
             )
             pending_jobs = int(
                 conn.execute(
-                    "SELECT COUNT(*) AS c FROM ocr_jobs WHERE status IN ('PENDING', 'PROCESSING')"
+                    "SELECT COUNT(*) AS c FROM ocr_jobs WHERE status IN ('PENDING', 'PROCESSING', 'CANCELLED')"
                 ).fetchone()["c"]
             )
 

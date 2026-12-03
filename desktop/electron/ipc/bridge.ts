@@ -35,6 +35,7 @@ const ALLOWED_ACTIONS = new Set([
   'start_ocr',
   'pause_ocr',
   'resume_ocr',
+  'cancel_ocr',
   'retry_ocr',
   'reindex_document',
   'get_document_errors',
@@ -364,6 +365,180 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
     const realPath = await resolveTargetRealPath(params);
     shell.showItemInFolder(realPath);
     return { ok: true, filePath: realPath };
+  });
+
+  ipcMain.handle('shell:openPdfAtPage', async (_event, params: unknown) => {
+    const rec =
+      params && typeof params === 'object' && !Array.isArray(params)
+        ? (params as { pageNumber?: unknown })
+        : {};
+    const targetPage = Math.max(1, Math.floor(Number(rec.pageNumber ?? 1) || 1));
+
+    let realPath: string;
+    try {
+      realPath = await resolveTargetRealPath(params);
+    } catch (err) {
+      return {
+        ok: false,
+        launched: false,
+        pageNavigationSupported: false,
+        noExternalViewer: false,
+        viewerName: '',
+        targetPage,
+        filePath: null,
+        message: err instanceof Error ? err.message : 'Gagal menemukan berkas PDF asli.',
+      };
+    }
+
+    if (path.extname(realPath).toLowerCase() !== '.pdf') {
+      return {
+        ok: false,
+        launched: false,
+        pageNavigationSupported: false,
+        noExternalViewer: false,
+        viewerName: '',
+        targetPage,
+        filePath: realPath,
+        message: 'Pembukaan halaman eksternal hanya berlaku untuk berkas PDF.',
+      };
+    }
+
+    if (process.platform === 'win32') {
+      const candidates: Array<{ name: string; exe: string; args: string[] }> = [
+        {
+          name: 'SumatraPDF',
+          exe: path.join(process.env.LOCALAPPDATA || '', 'SumatraPDF', 'SumatraPDF.exe'),
+          args: ['-page', String(targetPage), realPath],
+        },
+        {
+          name: 'SumatraPDF',
+          exe: path.join(process.env.ProgramFiles || 'C:\\Program Files', 'SumatraPDF', 'SumatraPDF.exe'),
+          args: ['-page', String(targetPage), realPath],
+        },
+        {
+          name: 'SumatraPDF',
+          exe: path.join(
+            process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+            'SumatraPDF',
+            'SumatraPDF.exe',
+          ),
+          args: ['-page', String(targetPage), realPath],
+        },
+        {
+          name: 'Adobe Acrobat',
+          exe: path.join(
+            process.env.ProgramFiles || 'C:\\Program Files',
+            'Adobe',
+            'Acrobat DC',
+            'Acrobat',
+            'Acrobat.exe',
+          ),
+          args: ['/A', `page=${targetPage}`, realPath],
+        },
+        {
+          name: 'Adobe Acrobat Reader',
+          exe: path.join(
+            process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+            'Adobe',
+            'Acrobat Reader DC',
+            'Reader',
+            'AcroRd32.exe',
+          ),
+          args: ['/A', `page=${targetPage}`, realPath],
+        },
+        {
+          name: 'Adobe Acrobat Reader',
+          exe: path.join(
+            process.env.ProgramFiles || 'C:\\Program Files',
+            'Adobe',
+            'Acrobat Reader DC',
+            'Reader',
+            'AcroRd32.exe',
+          ),
+          args: ['/A', `page=${targetPage}`, realPath],
+        },
+        {
+          name: 'Foxit PDF Reader',
+          exe: path.join(
+            process.env.ProgramFiles || 'C:\\Program Files',
+            'Foxit Software',
+            'Foxit PDF Reader',
+            'FoxitPDFReader.exe',
+          ),
+          args: ['/A', `page=${targetPage}`, realPath],
+        },
+        {
+          name: 'Foxit PDF Reader',
+          exe: path.join(
+            process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+            'Foxit Software',
+            'Foxit PDF Reader',
+            'FoxitPDFReader.exe',
+          ),
+          args: ['/A', `page=${targetPage}`, realPath],
+        },
+        {
+          name: 'Foxit Reader',
+          exe: path.join(
+            process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+            'Foxit Software',
+            'Foxit Reader',
+            'FoxitReader.exe',
+          ),
+          args: ['/A', `page=${targetPage}`, realPath],
+        },
+      ];
+
+      for (const viewer of candidates) {
+        if (viewer.exe && fs.existsSync(viewer.exe)) {
+          try {
+            const child = spawn(viewer.exe, viewer.args, {
+              shell: false,
+              detached: true,
+              stdio: 'ignore',
+            });
+            child.unref();
+            return {
+              ok: true,
+              launched: true,
+              pageNavigationSupported: true,
+              noExternalViewer: false,
+              viewerName: viewer.name,
+              targetPage,
+              filePath: realPath,
+              message: `PDF asli dibuka melalui ${viewer.name} langsung ke Halaman ${targetPage}.`,
+            };
+          } catch {
+            // Fall through to next candidate or OS default
+          }
+        }
+      }
+    }
+
+    const errMsg = await shell.openPath(realPath);
+    if (errMsg) {
+      return {
+        ok: false,
+        launched: false,
+        pageNavigationSupported: false,
+        noExternalViewer: true,
+        viewerName: 'Tidak Ditemukan',
+        targetPage,
+        filePath: realPath,
+        message: `Tidak ada aplikasi pembaca PDF eksternal yang tersedia atau terasosiasi (${errMsg}). Halaman tujuan: Halaman ${targetPage}.`,
+      };
+    }
+
+    return {
+      ok: true,
+      launched: true,
+      pageNavigationSupported: false,
+      noExternalViewer: false,
+      viewerName: 'Aplikasi PDF Bawaan Sistem',
+      targetPage,
+      filePath: realPath,
+      message: `PDF asli dibuka menggunakan aplikasi bawaan sistem, namun aplikasi tersebut tidak mendukung parameter navigasi halaman otomatis. Silakan arahkan ke Halaman ${targetPage} secara manual atau gunakan Pembaca PDF Internal.`,
+    };
   });
 }
 

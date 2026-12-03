@@ -26,6 +26,7 @@ import {
   DocumentErrorItem,
   ExportFormat,
   ExportProgressSnapshot,
+  ExternalPdfOpenResult,
   FolderNode,
   ImportMode,
   ImportProgressSnapshot,
@@ -800,6 +801,64 @@ export function useLibraryState() {
     );
   };
 
+  const pauseOcr = async () => {
+    if (isDesktopMode) {
+      try {
+        setBackendError(null);
+        setIndexingProgress(await libraryBackendService.pauseOcr());
+        logActivity('index', 'Antrean OCR lokal dijeda (checkpoint halaman tersimpan di library.db).');
+      } catch (err) {
+        setBackendError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    setIndexingProgress((prev) =>
+      prev.state === 'running' ? { ...prev, state: 'paused' } : prev,
+    );
+    logActivity('index', 'Simulasi OCR dijeda.');
+  };
+
+  const resumeOcr = async () => {
+    if (isDesktopMode) {
+      try {
+        setBackendError(null);
+        setIndexingProgress(await libraryBackendService.resumeOcr());
+        logActivity('index', 'Melanjutkan OCR lokal dari halaman yang belum selesai.');
+      } catch (err) {
+        setBackendError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    setIndexingProgress((prev) =>
+      prev.state === 'paused' || prev.state === 'cancelled'
+        ? { ...prev, state: 'running', phase: 'ocr' }
+        : prev,
+    );
+  };
+
+  const cancelOcr = async () => {
+    if (isDesktopMode) {
+      try {
+        setBackendError(null);
+        setIndexingProgress(await libraryBackendService.cancelOcr());
+        await refreshDesktopLibrary();
+        logActivity(
+          'index',
+          'Proses OCR dibatalkan. Halaman OCR yang sudah selesai, bookmark, catatan, dan riwayat tetap tersimpan.',
+        );
+      } catch (err) {
+        setBackendError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    setIndexingProgress((prev) => ({
+      ...prev,
+      state: 'cancelled',
+      currentDocument: '',
+    }));
+    logActivity('index', 'Simulasi OCR dibatalkan (data yang tersimpan tetap aman).');
+  };
+
   const toggleNeedsReview = async (docId: string) => {
     const target = documents.find((d) => d.id === docId);
     const nextValue = !target?.needsReview;
@@ -1567,6 +1626,61 @@ export function useLibraryState() {
     [isDesktopMode],
   );
 
+  const openPdfAtPage = useCallback(
+    async (target: {
+      documentId: string;
+      pageNumber?: number;
+      absolutePath?: string | null;
+      fileExistsOnDisk?: boolean;
+    }): Promise<ExternalPdfOpenResult> => {
+      const targetPage = Math.max(1, Number(target.pageNumber || 1));
+      if (!isDesktopMode) {
+        return {
+          ok: false,
+          launched: false,
+          pageNavigationSupported: false,
+          noExternalViewer: true,
+          viewerName: 'Pratinjau Browser Web',
+          targetPage,
+          filePath: target.absolutePath || '',
+          message: `Aplikasi pembaca PDF eksternal OS tidak dapat diluncurkan langsung dari pratinjau Browser Web. Gunakan "Buka di Aplikasi Internal" untuk langsung menuju Halaman ${targetPage}.`,
+        };
+      }
+      try {
+        const res = await libraryBackendService.openPdfAtPage({
+          documentId: isDirectDocId(target.documentId) ? undefined : target.documentId,
+          filePath: target.absolutePath || undefined,
+          pageNumber: targetPage,
+        });
+        if (!res) {
+          return {
+            ok: false,
+            launched: false,
+            pageNavigationSupported: false,
+            noExternalViewer: true,
+            viewerName: 'Aplikasi Eksternal',
+            targetPage,
+            filePath: target.absolutePath || '',
+            message: `Tidak dapat membuka pembaca PDF eksternal. Silakan buka Halaman ${targetPage} di Aplikasi Internal.`,
+          };
+        }
+        return res;
+      } catch (err) {
+        return {
+          ok: false,
+          launched: false,
+          pageNavigationSupported: false,
+          noExternalViewer: true,
+          viewerName: 'Aplikasi Eksternal',
+          targetPage,
+          filePath: target.absolutePath || '',
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+    [isDesktopMode],
+  );
+
   const openWithSystemPicker = useCallback(
     async (
       doc: LibraryDocument,
@@ -1751,6 +1865,9 @@ export function useLibraryState() {
     cancelIndexing,
     retryFailed,
     startOrRetryOcr,
+    pauseOcr,
+    resumeOcr,
+    cancelOcr,
     toggleNeedsReview,
     getDocumentErrors,
     exportUnindexedCsv,
@@ -1787,6 +1904,7 @@ export function useLibraryState() {
     setDirectReaderDoc,
     openDirectLocalFile,
     openWithDefaultReader,
+    openPdfAtPage,
     openWithSystemPicker,
     revealDocumentInFolder,
     logActivity,

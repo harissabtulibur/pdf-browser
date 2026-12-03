@@ -10,6 +10,7 @@ interface TopBarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onOpenMobileMenu: () => void;
+  sidebarCollapsed?: boolean;
   onFilesSelected: (files: FileList) => void;
   isDesktopMode?: boolean;
   onSelectDesktopFolder?: () => void;
@@ -40,6 +41,7 @@ export function TopBar({
   theme,
   onToggleTheme,
   onOpenMobileMenu,
+  sidebarCollapsed = false,
   onFilesSelected,
   isDesktopMode = false,
   onSelectDesktopFolder,
@@ -59,8 +61,10 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenMobileMenu}
-          className="rounded-md p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 lg:hidden"
-          aria-label="Buka menu navigasi"
+          className="rounded-md p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          aria-label="Tampilkan atau sembunyikan menu navigasi"
+          aria-expanded={!sidebarCollapsed}
+          title="Tampilkan / sembunyikan menu navigasi"
         >
           <Menu className="h-5 w-5" />
         </button>
@@ -83,10 +87,11 @@ export function TopBar({
           />
           <input
             type="search"
+            inputMode="search"
             value={quickQuery}
             onChange={(e) => onQuickQueryChange(e.target.value)}
-            placeholder="Cari isi dokumen PDF & EPUB..."
-            className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-slate-500 dark:focus:bg-slate-900"
+            placeholder="Cari di sini"
+            className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none focus:placeholder:text-transparent dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-slate-500 dark:focus:bg-slate-900"
           />
         </div>
       </form>

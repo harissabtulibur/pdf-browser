@@ -49,6 +49,9 @@ export default function App() {
     cancelIndexing,
     retryFailed,
     startOrRetryOcr,
+    pauseOcr,
+    resumeOcr,
+    cancelOcr,
     toggleNeedsReview,
     getDocumentErrors,
     exportUnindexedCsv,
@@ -85,17 +88,41 @@ export default function App() {
     setDirectReaderDoc,
     openDirectLocalFile,
     openWithDefaultReader,
+    openPdfAtPage,
     openWithSystemPicker,
     revealDocumentInFolder,
     logActivity,
   } = useLibraryState();
 
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
-  const [searchQuery, setSearchQuery] = useState('"komunikasi organisasi"');
+  const [searchQuery, setSearchQuery] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('uol_desktop_sidebar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [readerTarget, setReaderTarget] = useState<ReaderTarget | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const handleToggleSidebar = () => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      setDesktopSidebarCollapsed((prev) => {
+        const next = !prev;
+        try {
+          localStorage.setItem('uol_desktop_sidebar_collapsed_v1', next ? '1' : '0');
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    } else {
+      setMobileMenuOpen((prev) => !prev);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -167,6 +194,7 @@ export default function App() {
         counts={counts}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        desktopCollapsed={desktopSidebarCollapsed}
         isDesktopMode={isDesktopMode}
       />
 
@@ -183,7 +211,8 @@ export default function App() {
               theme: settings.theme === 'dark' ? 'light' : 'dark',
             })
           }
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenMobileMenu={handleToggleSidebar}
+          sidebarCollapsed={desktopSidebarCollapsed}
           onFilesSelected={handleFilesSelected}
           isDesktopMode={isDesktopMode}
           onSelectDesktopFolder={() => {
@@ -217,13 +246,25 @@ export default function App() {
                 void startIndexing();
               }}
               onPauseIndexing={() => {
-                void pauseIndexing();
+                if (indexingProgress.phase === 'ocr') {
+                  void pauseOcr();
+                } else {
+                  void pauseIndexing();
+                }
               }}
               onResumeIndexing={() => {
-                void resumeIndexing();
+                if (indexingProgress.phase === 'ocr') {
+                  void resumeOcr();
+                } else {
+                  void resumeIndexing();
+                }
               }}
               onCancelIndexing={() => {
-                void cancelIndexing();
+                if (indexingProgress.phase === 'ocr') {
+                  void cancelOcr();
+                } else {
+                  void cancelIndexing();
+                }
               }}
               onRetryFailed={() => {
                 void retryFailed();
@@ -270,6 +311,11 @@ export default function App() {
                 void clearSearchHistory();
               }}
               onOpenReader={handleOpenReader}
+              onOpenPdfAtPage={async (target) => {
+                const res = await openPdfAtPage(target);
+                showToast(res.message);
+                return res;
+              }}
               onOpenWithDefaultReader={async (doc) => {
                 const res = await openWithDefaultReader(doc);
                 showToast(res.message);
@@ -395,9 +441,22 @@ export default function App() {
               documents={documents}
               folders={folders}
               ocrCapabilities={ocrCapabilities}
+              indexingProgress={indexingProgress}
               onOpenReader={handleOpenReader}
               onRetryIndex={(id) => {
                 void retryFailed(id);
+              }}
+              onStartOcr={() => {
+                void startOrRetryOcr(undefined, false);
+              }}
+              onPauseOcr={() => {
+                void pauseOcr();
+              }}
+              onResumeOcr={() => {
+                void resumeOcr();
+              }}
+              onCancelOcr={() => {
+                void cancelOcr();
               }}
               onRetryOcr={(id) => {
                 void startOrRetryOcr(id, true);

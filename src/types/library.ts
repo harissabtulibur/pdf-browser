@@ -144,7 +144,15 @@ export interface PdfPageContent {
   extractedText: string;
   ocrText?: string;
   extractionStatus: ExtractionStatus;
-  ocrStatus?: 'NONE' | 'PENDING' | 'DONE' | 'FAILED' | 'SKIPPED';
+  ocrStatus?:
+    | 'NONE'
+    | 'PENDING'
+    | 'PROCESSING'
+    | 'DONE'
+    | 'COMPLETED'
+    | 'FAILED'
+    | 'CANCELLED'
+    | 'SKIPPED';
   isOcrCandidate?: boolean;
   errorMessage?: string | null;
 }
@@ -221,6 +229,8 @@ export interface SearchResultItem {
   format: DocumentFormat;
   folderPath: string;
   relativePath: string;
+  absolutePath?: string | null;
+  fileExistsOnDisk?: boolean;
   indexingStatus: IndexingStatus;
   isMissing?: boolean;
   pageNumber?: number;
@@ -238,6 +248,17 @@ export interface SearchResultItem {
   matchedFields?: string[];
   matchedTerms?: string[];
   totalDocMatches?: number;
+}
+
+export interface ExternalPdfOpenResult {
+  ok: boolean;
+  launched: boolean;
+  pageNavigationSupported: boolean;
+  noExternalViewer?: boolean;
+  viewerName: string;
+  targetPage: number;
+  filePath: string;
+  message: string;
 }
 
 export type SearchResponseStatus =

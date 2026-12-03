@@ -30,3 +30,15 @@ Aplikasi Android membaca paket hasil ekspor Windows (`UniversalOfflineLibrary_Ex
 
 - **PDF**: Menggunakan `PdfRenderer` bawaan Android atau PDFium untuk merender satu halaman aktif pada satu waktu (tidak memuat seluruh dokumen ke memori).
 - **EPUB**: Menggunakan `WebView` lokal dengan skema pembacaan HTML offline, blokir permintaan jaringan (`shouldInterceptRequest`), serta injeksi CSS untuk tema terang/gelap dan ukuran huruf.
+
+## 5. OCR Android Native (Terpisah dari Windows)
+
+- **Windows** tetap menggunakan bundel `resources/ocr/tesseract.exe`, DLL Windows, serta skrip `installer/prepare_ocr_bundle.ps1` / `.github/workflows/build-windows.yml`.
+- **Android** menggunakan modul terpisah di `/android/` berbasis library native Android **Tesseract4Android** (`cz.adaptech.tesseract4android:tesseract4android`) dengan data bahasa `ind.traineddata` + `eng.traineddata` yang dibundel di `app/src/main/assets/tessdata/` (diekstrak satu kali ke `filesDir/tesseract/tessdata/` agar bekerja 100% offline).
+- Kontrol antrean OCR (`Start`, `Pause`, `Resume`, `Cancel`) menyimpan hasil teks per halaman dan FTS5 secara langsung melalui `OcrCheckpointRepository.kt` (skema v6 SQLite WAL).
+
+## 6. Navigasi Drawer, Search Bar, dan Buka PDF Asli (`Intent.ACTION_VIEW`)
+
+- `LibraryShellScreen.kt` menyediakan `ModalNavigationDrawer` yang dapat ditutup/dibuka lewat tombol toggle pada bilah atas, serta kotak pencarian dengan placeholder `"Cari di sini"` yang langsung menghilang saat mendapat fokus.
+- Hasil pencarian PDF menyediakan tombol **Buka di Aplikasi Internal** dan **Buka PDF Asli** (`ExternalPdfOpener.kt`). File PDF asli dibagikan via `FileProvider` hanya-baca (`FLAG_GRANT_READ_URI_PERMISSION`) dengan hint halaman (`#page=N` + ekstra viewer) tanpa menyalin atau mengubah berkas PDF sumber, beserta fallback ke pembaca internal jika viewer tidak terpasang atau tidak mendukung navigasi halaman.
+

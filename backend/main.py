@@ -209,7 +209,15 @@ def handle_command(
         return ok(asdict(indexer.request_pause()))
 
     if action == "resume_ocr":
-        return ok(asdict(indexer.request_resume()))
+        doc_id = payload.get("document_id")
+        progress = indexer.resume_ocr_async(
+            document_id=int(doc_id) if doc_id is not None else None,
+            retry_failed=bool(payload.get("retry_failed", False)),
+        )
+        return ok(asdict(progress))
+
+    if action == "cancel_ocr":
+        return ok(asdict(indexer.request_cancel()))
 
     if action == "retry_ocr":
         doc_id = payload.get("document_id")
@@ -682,6 +690,7 @@ def main() -> None:
     db = LibraryDatabase(Path(args.db))
     db.initialize()
     indexer = LibraryIndexer(db)
+    indexer.recover_interrupted_ocr_jobs()
     manager = LibraryManager(db)
     exporter = LibraryExporter(db)
     importer = LibraryImporter(db)
