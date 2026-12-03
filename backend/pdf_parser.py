@@ -1,13 +1,36 @@
 """PDF text extraction and OCR candidate classification using PyMuPDF."""
 from __future__ import annotations
 
+import gc
 import logging
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
 from models.schemas import IndexingStatus, PageExtractionResult
 
 logger = logging.getLogger("uol.pdf_parser")
+
+
+def _release_exception_frames(exc: BaseException) -> None:
+    """Clear inner traceback frames so failed fitz.open() releases Win32 file handles immediately."""
+    seen: set[int] = set()
+    stack: list[BaseException | None] = [exc]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        tb = cur.__traceback__
+        if tb is not None:
+            target_tb = tb.tb_next if cur is exc else tb
+            if target_tb is not None:
+                try:
+                    traceback.clear_frames(target_tb)
+                except Exception:
+                    pass
+        stack.append(cur.__cause__)
+        stack.append(cur.__context__)
 
 
 @dataclass(slots=True)
@@ -146,7 +169,17 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
                 pages=pages_out,
             )
     except Exception as exc:
-        logger.exception("Gagal memproses berkas PDF %s", path)
+        err_msg = str(exc)
+        _release_exception_frames(exc)
+        del exc
+        empty_store = getattr(getattr(fitz, "mupdf", None), "fz_empty_store", None)
+        if callable(empty_store):
+            try:
+                empty_store()
+            except Exception:
+                pass
+        gc.collect()
+        logger.error("Gagal memproses berkas PDF %s: %s", path, err_msg)
         return PdfExtractionReport(
             title=path.stem,
             author=None,
@@ -155,6 +188,6 @@ def extract_pdf(file_path: str | Path, min_meaningful_chars: int = 25) -> PdfExt
             ocr_candidate_pages=0,
             failed_pages=0,
             status=IndexingStatus.ERROR,
-            message=f"Berkas PDF rusak atau gagal dibaca: {exc}",
+            message=f"Berkas PDF rusak atau gagal dibaca: {err_msg}",
             pages=[],
         )

@@ -1540,8 +1540,23 @@ def get_direct_pdf_file_info(file_path: str) -> dict[str, Any]:
                 title = str(meta["title"]).strip()
             if str(meta.get("author") or "").strip():
                 author = str(meta["author"]).strip()
-    except Exception:
-        pass
+    except Exception as exc:
+        import gc
+        import traceback
+
+        tb = exc.__traceback__
+        if tb is not None and tb.tb_next is not None:
+            try:
+                traceback.clear_frames(tb.tb_next)
+            except Exception:
+                pass
+        if exc.__cause__ is not None and exc.__cause__.__traceback__ is not None:
+            try:
+                traceback.clear_frames(exc.__cause__.__traceback__)
+            except Exception:
+                pass
+        del exc
+        gc.collect()
 
     return {
         "file_path": str(abs_path),

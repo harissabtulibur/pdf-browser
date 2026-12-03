@@ -1,0 +1,637 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe
+cachedir: .pytest_cache
+rootdir: D:\a\pdf-browser\pdf-browser
+plugins: platformdirs-4.14.9
+collecting ... collected 98 items
+
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_chunk_text_respects_boundaries PASSED [  1%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_database_initializes_and_syncs_fts5 PASSED [  2%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_importer_blocks_path_traversal PASSED [  3%]
+..\tests\test_database_and_scanner.py::DatabaseAndScannerTests::test_scanner_skips_unsupported_extensions PASSED [  4%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_01_ocr_available_in_installed_app_layout_without_env_override PASSED [  5%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_02_bundled_tesseract_executes_from_application_folder PASSED [  6%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_03_indonesian_language_available_and_missing_reports_clearly PASSED [  7%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_04_english_and_osd_languages_available PASSED [  8%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_05_ocr_indonesian_scanned_pdf PASSED [  9%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_06_ocr_english_scanned_pdf PASSED [ 10%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_07_ocr_works_completely_offline_without_network PASSED [ 11%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_08_ocr_works_when_no_global_tesseract_and_path_is_empty PASSED [ 12%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_09_ocr_works_when_install_path_contains_spaces PASSED [ 13%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_10_ocr_results_indexed_searchable_in_fts5_without_rerunning_ocr PASSED [ 14%]
+..\tests\test_ocr_bundling.py::OcrBundlingTests::test_11_real_windows_bundled_tesseract_if_present PASSED [ 15%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_all_eight_document_types_ocr_and_six_search_cases PASSED [ 16%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_chunk_offsets_and_fts5_trigger_sync PASSED [ 17%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_epub_simple_multichapter_and_corrupt PASSED [ 18%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_pdf_classifications_text_empty_scanned_mixed_and_corrupt PASSED [ 19%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_resume_indexing_preserves_completed_and_finishes_queued PASSED [ 20%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_rpc_handle_command_operations PASSED [ 21%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_scanner_nested_folders_duplicates_changed_and_missing PASSED [ 22%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_tesseract_missing_and_ocr_resume PASSED [ 23%]
+..\tests\test_phase2_backend.py::Phase2BackendTests::test_v1_to_v3_database_migration_preserves_existing_data PASSED [ 24%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_01_single_word_search PASSED [ 25%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_02_multi_word_and_combined_search PASSED [ 26%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_03_phrase_search PASSED [ 27%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_04_pdf_content_search PASSED [ 28%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_05_pdf_ocr_content_search PASSED [ 29%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_06_epub_chapter_and_subchapter_search PASSED [ 30%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_07_title_search PASSED [ 31%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_08_filename_search_including_underscores PASSED [ 32%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_09_metadata_fallback_on_failed_ocr_with_exact_notice PASSED [ 33%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_10_filter_pdf_and_epub PASSED [ 34%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_11_filter_folder_author_and_index_state PASSED [ 35%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_12_pagination_limit_offset_has_more PASSED [ 36%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_13_ranking_and_sorting_modes PASSED [ 37%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_14_snippet_and_matched_terms_without_raw_html PASSED [ 38%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_15_pdf_page_navigation_metadata PASSED [ 39%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_16_epub_chapter_navigation_has_no_fake_pages PASSED [ 40%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_17_missing_document_detection_and_relocation PASSED [ 41%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_18_special_characters_safe_sanitization PASSED [ 42%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_19_empty_too_short_and_empty_library_states PASSED [ 43%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_20_large_600_document_collection_and_search_history PASSED [ 44%]
+..\tests\test_phase3_search.py::Phase3SearchTests::test_21_windows_cp1252_json_stdio_and_database_reset PASSED [ 45%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_01_open_valid_pdf_metadata_and_file_info PASSED [ 46%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_02_pdf_byte_range_streaming_bounded_chunks PASSED [ 47%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_03_pdf_page_navigation_and_bounds PASSED [ 48%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_04_open_pdf_from_search_result_to_matched_page PASSED [ 50%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_05_metadata_fallback_opens_pdf_at_page_one PASSED [ 51%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_06_search_within_indexed_pdf_without_rerunning_ocr PASSED [ 52%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_07_search_within_ocr_pdf_and_unocr_scanned_pdf_notice PASSED [ 53%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_08_open_corrupt_or_missing_pdf_gracefully PASSED [ 54%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_09_open_encrypted_drm_epub_blocked_cleanly PASSED [ 55%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_10_open_valid_epub_cover_and_hierarchical_toc PASSED [ 56%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_11_stream_single_epub_chapter_with_cfi_and_subchapter PASSED [ 57%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_12_epub_chapter_prev_next_and_anchor_rewrites PASSED [ 58%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_13_epub_sanitizer_blocks_xss_and_external_links PASSED [ 59%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_14_epub_resource_lazy_image_and_traversal_protection PASSED [ 60%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_15_epub_formatting_settings_global_per_doc_and_reset PASSED [ 61%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_16_search_within_epub_across_chapters PASSED [ 62%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_17_bookmarks_crud_pdf_and_epub_persistence PASSED [ 63%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_18_notes_create_edit_list_delete_persistence PASSED [ 64%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_19_reading_history_and_resume_last_document PASSED [ 65%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_20_schema_v5_idempotent_migration_from_v4 PASSED [ 66%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_21_large_pdf_memory_bounded_streaming PASSED [ 67%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_22_large_epub_single_chapter_memory_bounded PASSED [ 68%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_23_reader_path_confinement_blocks_outside_library_root PASSED [ 69%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_24_windows_cp1252_safe_json_stdio_dispatch_all_phase4_actions PASSED [ 70%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_25_relocate_missing_document_restores_reader_access PASSED [ 71%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_26_resolve_real_path_and_direct_pdf_epub_reader_actions PASSED [ 72%]
+..\tests\test_phase4_reader.py::Phase4ReaderTests::test_27_direct_reader_validation_blocks_wrong_ext_and_json_rpc_dispatch PASSED [ 73%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_01_export_to_folder_structure_manifest_and_wal_free_db PASSED [ 74%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_02_export_to_streaming_zip_and_validate PASSED [ 75%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_03_selective_subfolder_export PASSED [ 76%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_04_import_folder_as_new_library_preserves_data_and_fts5 PASSED [ 77%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_05_import_zip_as_new_library PASSED [ 78%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_06_import_merge_handles_duplicates_conflicts_and_preserves_existing PASSED [ 79%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_07_reject_corrupt_zip_and_missing_components PASSED [ 80%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_08_reject_corrupt_db_and_protect_active_db PASSED [ 81%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_09_detect_missing_doc_and_hash_mismatch PASSED [ 82%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_10_block_path_traversal_in_manifest_and_zip PASSED [ 83%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_11_cancel_import_and_rollback_leaves_active_library_untouched PASSED [ 84%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_12_failed_or_cancelled_export_cleans_up_temp_artifacts PASSED [ 85%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_13_large_library_nested_streaming_export_and_import PASSED [ 86%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_14_fts5_out_of_sync_rebuilds_safely_without_losing_user_data PASSED [ 87%]
+..\tests\test_phase5_export_import.py::Phase5ExportImportTests::test_15_rpc_commands_for_export_import_and_fts_rebuild PASSED [ 88%]
+..\tests\test_phase7_features.py::Phase7FeaturesTests::test_01_v5_to_v6_migration_preserves_user_data_and_allows_phase7_statuses PASSED [ 89%]
+..\tests\test_phase7_features.py::Phase7FeaturesTests::test_02_search_returns_exact_page_and_path_without_modifying_original_pdf PASSED [ 90%]
+..\tests\test_phase7_features.py::Phase7FeaturesTests::test_03_per_page_ocr_checkpoint_and_pause_resume_skips_completed_pages PASSED [ 91%]
+..\tests\test_phase7_features.py::Phase7FeaturesTests::test_04_cancel_ocr_preserves_db_bookmarks_notes_history_and_completed_pages PASSED [ 92%]
+..\tests\test_phase7_features.py::Phase7FeaturesTests::test_05_crash_recovery_resets_processing_rows_and_isolates_failing_doc PASSED [ 93%]
+..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_01_export_uolbackup_full_contains_header_metadata_wal_free_db_and_files FAILED [ 94%]
+..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_02_export_and_import_db_ocr_index_scope_without_document_binaries FAILED [ 95%]
+..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_03_export_and_import_db_only_scope_trims_text_but_preserves_metadata_and_annotations FAILED [ 96%]
+..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_04_reject_invalid_uolbackup_magic_and_db_hash_tampering FAILED [ 97%]
+..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_05_merge_and_cancel_rollback_preserve_existing_library_and_ocr FAILED [ 98%]
+..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_06_rpc_export_uolbackup_with_scope_and_validate FAILED [100%]
+
+================================== FAILURES ===================================
+_ Phase7UolBackupMigrationTests.test_01_export_uolbackup_full_contains_header_metadata_wal_free_db_and_files _
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpsb1wi8pu'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x0000026832D37F60>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpsb1wi8pu\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:633: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_phase7_uolbackup_migration.Phase7UolBackupMigrationTests testMethod=test_01_export_uolbackup_full_contains_header_metadata_wal_free_db_and_files>
+
+    def tearDown(self) -> None:
+>       self.tmp_dir.cleanup()
+
+..\tests\test_phase7_uolbackup_migration.py:46: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:954: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:934: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpsb1wi8pu\\WindowsLibrary\\Arsip\\Rusak.pdf'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        if isinstance(exc, PermissionError):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpsb1wi8pu\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:909: PermissionError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmpsb1wi8pu\WindowsLibrary\Arsip\Rusak.pdf
+Traceback (most recent call last):
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3035, in __init__
+    doc = mupdf.fz_open_document_with_stream_and_dir(suffix, fz_stream, archive.this)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\mupdf.py", line 53204, in fz_open_document_with_stream_and_dir
+    return _mupdf.fz_open_document_with_stream_and_dir(magic, stream, dir)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pymupdf.mupdf.FzErrorFormat: code=7: no objects found
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3038, in __init__
+    raise FileDataError(f'Failed to open file {filename!r} as type {suffix}.') from e
+pymupdf.FileDataError: Failed to open file 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpsb1wi8pu\\WindowsLibrary\\Arsip\\Rusak.pdf' as type pdf.
+_ Phase7UolBackupMigrationTests.test_02_export_and_import_db_ocr_index_scope_without_document_binaries _
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpevnkqrdf'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x0000026832CB7240>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpevnkqrdf\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:633: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_phase7_uolbackup_migration.Phase7UolBackupMigrationTests testMethod=test_02_export_and_import_db_ocr_index_scope_without_document_binaries>
+
+    def tearDown(self) -> None:
+>       self.tmp_dir.cleanup()
+
+..\tests\test_phase7_uolbackup_migration.py:46: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:954: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:934: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpevnkqrdf\\WindowsLibrary\\Arsip\\Rusak.pdf'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        if isinstance(exc, PermissionError):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpevnkqrdf\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:909: PermissionError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmpevnkqrdf\WindowsLibrary\Arsip\Rusak.pdf
+Traceback (most recent call last):
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3035, in __init__
+    doc = mupdf.fz_open_document_with_stream_and_dir(suffix, fz_stream, archive.this)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\mupdf.py", line 53204, in fz_open_document_with_stream_and_dir
+    return _mupdf.fz_open_document_with_stream_and_dir(magic, stream, dir)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pymupdf.mupdf.FzErrorFormat: code=7: no objects found
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3038, in __init__
+    raise FileDataError(f'Failed to open file {filename!r} as type {suffix}.') from e
+pymupdf.FileDataError: Failed to open file 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpevnkqrdf\\WindowsLibrary\\Arsip\\Rusak.pdf' as type pdf.
+_ Phase7UolBackupMigrationTests.test_03_export_and_import_db_only_scope_trims_text_but_preserves_metadata_and_annotations _
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp44q5tqsv'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x0000026832CE3E20>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp44q5tqsv\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:633: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_phase7_uolbackup_migration.Phase7UolBackupMigrationTests testMethod=test_03_export_and_import_db_only_scope_trims_text_but_preserves_metadata_and_annotations>
+
+    def tearDown(self) -> None:
+>       self.tmp_dir.cleanup()
+
+..\tests\test_phase7_uolbackup_migration.py:46: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:954: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:934: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp44q5tqsv\\WindowsLibrary\\Arsip\\Rusak.pdf'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        if isinstance(exc, PermissionError):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp44q5tqsv\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:909: PermissionError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmp44q5tqsv\WindowsLibrary\Arsip\Rusak.pdf
+Traceback (most recent call last):
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3035, in __init__
+    doc = mupdf.fz_open_document_with_stream_and_dir(suffix, fz_stream, archive.this)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\mupdf.py", line 53204, in fz_open_document_with_stream_and_dir
+    return _mupdf.fz_open_document_with_stream_and_dir(magic, stream, dir)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pymupdf.mupdf.FzErrorFormat: code=7: no objects found
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3038, in __init__
+    raise FileDataError(f'Failed to open file {filename!r} as type {suffix}.') from e
+pymupdf.FileDataError: Failed to open file 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp44q5tqsv\\WindowsLibrary\\Arsip\\Rusak.pdf' as type pdf.
+_ Phase7UolBackupMigrationTests.test_04_reject_invalid_uolbackup_magic_and_db_hash_tampering _
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp9uf6ymc3'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x00000268334A7B00>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp9uf6ymc3\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:633: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_phase7_uolbackup_migration.Phase7UolBackupMigrationTests testMethod=test_04_reject_invalid_uolbackup_magic_and_db_hash_tampering>
+
+    def tearDown(self) -> None:
+>       self.tmp_dir.cleanup()
+
+..\tests\test_phase7_uolbackup_migration.py:46: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:954: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:934: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp9uf6ymc3\\WindowsLibrary\\Arsip\\Rusak.pdf'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        if isinstance(exc, PermissionError):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp9uf6ymc3\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:909: PermissionError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmp9uf6ymc3\WindowsLibrary\Arsip\Rusak.pdf
+Traceback (most recent call last):
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3035, in __init__
+    doc = mupdf.fz_open_document_with_stream_and_dir(suffix, fz_stream, archive.this)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\mupdf.py", line 53204, in fz_open_document_with_stream_and_dir
+    return _mupdf.fz_open_document_with_stream_and_dir(magic, stream, dir)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pymupdf.mupdf.FzErrorFormat: code=7: no objects found
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3038, in __init__
+    raise FileDataError(f'Failed to open file {filename!r} as type {suffix}.') from e
+pymupdf.FileDataError: Failed to open file 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp9uf6ymc3\\WindowsLibrary\\Arsip\\Rusak.pdf' as type pdf.
+_ Phase7UolBackupMigrationTests.test_05_merge_and_cancel_rollback_preserve_existing_library_and_ocr _
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpzs1un1ra'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x00000268334A6C00>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpzs1un1ra\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:633: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_phase7_uolbackup_migration.Phase7UolBackupMigrationTests testMethod=test_05_merge_and_cancel_rollback_preserve_existing_library_and_ocr>
+
+    def tearDown(self) -> None:
+>       self.tmp_dir.cleanup()
+
+..\tests\test_phase7_uolbackup_migration.py:46: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:954: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:934: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpzs1un1ra\\WindowsLibrary\\Arsip\\Rusak.pdf'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        if isinstance(exc, PermissionError):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpzs1un1ra\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:909: PermissionError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmpzs1un1ra\WindowsLibrary\Arsip\Rusak.pdf
+Traceback (most recent call last):
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3035, in __init__
+    doc = mupdf.fz_open_document_with_stream_and_dir(suffix, fz_stream, archive.this)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\mupdf.py", line 53204, in fz_open_document_with_stream_and_dir
+    return _mupdf.fz_open_document_with_stream_and_dir(magic, stream, dir)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pymupdf.mupdf.FzErrorFormat: code=7: no objects found
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3038, in __init__
+    raise FileDataError(f'Failed to open file {filename!r} as type {suffix}.') from e
+pymupdf.FileDataError: Failed to open file 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpzs1un1ra\\WindowsLibrary\\Arsip\\Rusak.pdf' as type pdf.
+_ Phase7UolBackupMigrationTests.test_06_rpc_export_uolbackup_with_scope_and_validate _
+
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpv6l1tib5'
+onexc = <function TemporaryDirectory._rmtree.<locals>.onexc at 0x00000268334A77E0>
+
+    def _rmtree_unsafe(path, onexc):
+        def onerror(err):
+            onexc(os.scandir, err.filename, err)
+        results = os.walk(path, topdown=False, onerror=onerror, followlinks=os._walk_symlinks_as_files)
+        for dirpath, dirnames, filenames in results:
+            for name in dirnames:
+                fullname = os.path.join(dirpath, name)
+                try:
+                    os.rmdir(fullname)
+                except OSError as err:
+                    onexc(os.rmdir, fullname, err)
+            for name in filenames:
+                fullname = os.path.join(dirpath, name)
+                try:
+>                   os.unlink(fullname)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpv6l1tib5\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:633: PermissionError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_phase7_uolbackup_migration.Phase7UolBackupMigrationTests testMethod=test_06_rpc_export_uolbackup_with_scope_and_validate>
+
+    def tearDown(self) -> None:
+>       self.tmp_dir.cleanup()
+
+..\tests\test_phase7_uolbackup_migration.py:46: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:954: in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:934: in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:781: in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\shutil.py:635: in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+func = <built-in function unlink>
+path = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpv6l1tib5\\WindowsLibrary\\Arsip\\Rusak.pdf'
+exc = PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+    def onexc(func, path, exc):
+        if isinstance(exc, PermissionError):
+            if repeated and path == name:
+                if ignore_errors:
+                    return
+                raise
+    
+            try:
+                if path != name:
+                    _resetperms(_os.path.dirname(path))
+                _resetperms(path)
+    
+                try:
+>                   _os.unlink(path)
+E                   PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpv6l1tib5\\WindowsLibrary\\Arsip\\Rusak.pdf'
+
+C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\tempfile.py:909: PermissionError
+------------------------------ Captured log call ------------------------------
+ERROR    uol.pdf_parser:pdf_parser.py:149 Gagal memproses berkas PDF C:\Users\RUNNER~1\AppData\Local\Temp\tmpv6l1tib5\WindowsLibrary\Arsip\Rusak.pdf
+Traceback (most recent call last):
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3035, in __init__
+    doc = mupdf.fz_open_document_with_stream_and_dir(suffix, fz_stream, archive.this)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\mupdf.py", line 53204, in fz_open_document_with_stream_and_dir
+    return _mupdf.fz_open_document_with_stream_and_dir(magic, stream, dir)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pymupdf.mupdf.FzErrorFormat: code=7: no objects found
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "D:\a\pdf-browser\pdf-browser\backend\pdf_parser.py", line 47, in extract_pdf
+    with fitz.open(path) as doc:
+         ^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\pymupdf\__init__.py", line 3038, in __init__
+    raise FileDataError(f'Failed to open file {filename!r} as type {suffix}.') from e
+pymupdf.FileDataError: Failed to open file 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpv6l1tib5\\WindowsLibrary\\Arsip\\Rusak.pdf' as type pdf.
+============================== warnings summary ===============================
+tests/test_ocr_bundling.py::OcrBundlingTests::test_11_real_windows_bundled_tesseract_if_present
+  C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\site-packages\fitz\__init__.py:17: FutureWarning: The `fitz` API is deprecated and will be removed in future. Use `import pymupdf` instead.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED ..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_01_export_uolbackup_full_contains_header_metadata_wal_free_db_and_files - PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpsb1wi8pu\\WindowsLibrary\\Arsip\\Rusak.pdf'
+FAILED ..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_02_export_and_import_db_ocr_index_scope_without_document_binaries - PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpevnkqrdf\\WindowsLibrary\\Arsip\\Rusak.pdf'
+FAILED ..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_03_export_and_import_db_only_scope_trims_text_but_preserves_metadata_and_annotations - PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp44q5tqsv\\WindowsLibrary\\Arsip\\Rusak.pdf'
+FAILED ..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_04_reject_invalid_uolbackup_magic_and_db_hash_tampering - PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp9uf6ymc3\\WindowsLibrary\\Arsip\\Rusak.pdf'
+FAILED ..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_05_merge_and_cancel_rollback_preserve_existing_library_and_ocr - PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpzs1un1ra\\WindowsLibrary\\Arsip\\Rusak.pdf'
+FAILED ..\tests\test_phase7_uolbackup_migration.py::Phase7UolBackupMigrationTests::test_06_rpc_export_uolbackup_with_scope_and_validate - PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmpv6l1tib5\\WindowsLibrary\\Arsip\\Rusak.pdf'
+============= 6 failed, 92 passed, 1 warning in 105.12s (0:01:45) =============
+Exception: D:\a\_temp\d8d279cf-44c4-4c9e-bdbd-a743fb00d30e.ps1:5
+Line |
+   5 |    throw "Pengujian backend Python / OCR gagal (pytest exit code $LAST …
+     |    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Pengujian backend Python / OCR gagal (pytest exit code 1).
+Error: Process completed with exit code 1.

@@ -1,6 +1,7 @@
 """Automated Phase 7 tests: .uolbackup 3-scope export, validation, migration, merge, security, and rollback."""
 from __future__ import annotations
 
+import gc
 import json
 import sqlite3
 import sys
@@ -43,6 +44,7 @@ class Phase7UolBackupMigrationTests(unittest.TestCase):
         self._populate_windows_library()
 
     def tearDown(self) -> None:
+        gc.collect()
         self.tmp_dir.cleanup()
 
     def _populate_windows_library(self) -> None:
