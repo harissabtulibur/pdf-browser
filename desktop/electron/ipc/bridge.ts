@@ -287,11 +287,18 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
     return chosen;
   });
 
-  ipcMain.handle('dialog:selectExportZipPath', async () => {
+  ipcMain.handle('dialog:selectExportZipPath', async (_event, exportFormat?: unknown) => {
+    const isUolBackup = String(exportFormat ?? '').toLowerCase() === 'uolbackup';
     const result = await dialog.showSaveDialog(mainWindow, {
-      title: 'Simpan Paket Ekspor ZIP Perpustakaan',
-      defaultPath: 'UniversalOfflineLibrary_Export.zip',
-      filters: [{ name: 'Arsip ZIP Perpustakaan', extensions: ['zip'] }],
+      title: isUolBackup
+        ? 'Simpan Paket Backup Perpustakaan (.uolbackup)'
+        : 'Simpan Paket Ekspor ZIP Perpustakaan',
+      defaultPath: isUolBackup
+        ? 'UniversalOfflineLibrary_Backup.uolbackup'
+        : 'UniversalOfflineLibrary_Export.zip',
+      filters: isUolBackup
+        ? [{ name: 'Paket Backup UOL (.uolbackup)', extensions: ['uolbackup'] }]
+        : [{ name: 'Arsip ZIP Perpustakaan', extensions: ['zip'] }],
     });
     if (result.canceled || !result.filePath) {
       return null;
@@ -304,8 +311,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
   ipcMain.handle('dialog:selectImportZipFile', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
-      title: 'Pilih Berkas ZIP Paket Perpustakaan',
-      filters: [{ name: 'Arsip ZIP Perpustakaan', extensions: ['zip'] }],
+      title: 'Pilih Paket Perpustakaan (.uolbackup / .zip)',
+      filters: [{ name: 'Paket Perpustakaan UOL', extensions: ['uolbackup', 'zip'] }],
     });
     if (result.canceled || result.filePaths.length === 0) {
       return null;

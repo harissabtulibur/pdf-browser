@@ -26,6 +26,7 @@ import {
   DocumentErrorItem,
   ExportFormat,
   ExportProgressSnapshot,
+  ExportScope,
   ExternalPdfOpenResult,
   FolderNode,
   ImportMode,
@@ -448,11 +449,31 @@ export function useLibraryState() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (settings.theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+
+    const applyTheme = (systemDark: boolean) => {
+      const useDark =
+        settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
+      if (useDark) {
+        root.classList.add('dark');
+      } else {
+        root.classList.remove('dark');
+      }
+      if (settings.syncReaderThemeWithApp !== false && settings.readerTheme !== 'sepia') {
+        const expectedReaderTheme = useDark ? 'dark' : 'light';
+        if (settings.readerTheme !== expectedReaderTheme) {
+          setSettingsState((prev) => ({
+            ...prev,
+            readerTheme: expectedReaderTheme,
+          }));
+        }
+      }
+    };
+
+    applyTheme(Boolean(mql?.matches));
     const fontMap = { small: '14px', medium: '15px', large: '16.5px' };
     root.style.fontSize = fontMap[settings.uiFontScale];
     try {
@@ -460,20 +481,57 @@ export function useLibraryState() {
     } catch {
       // Ignore storage quota errors
     }
+
+    if (!mql || settings.theme !== 'system') {
+      return;
+    }
+    const onSystemChange = (event: MediaQueryListEvent) => applyTheme(event.matches);
+    mql.addEventListener('change', onSystemChange);
+    return () => mql.removeEventListener('change', onSystemChange);
   }, [settings]);
 
   const setSettings = (next: AppSettings) => {
-    setSettingsState(next);
+    let adjusted = next;
+    if (
+      next.theme !== settings.theme &&
+      next.syncReaderThemeWithApp !== false
+    ) {
+      const sysDark =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const isDark = next.theme === 'dark' || (next.theme === 'system' && sysDark);
+      adjusted = { ...next, readerTheme: isDark ? 'dark' : 'light' };
+    }
+    setSettingsState(adjusted);
     if (isDesktopMode) {
+      if (adjusted.readerTheme !== settings.readerTheme) {
+        void libraryBackendService
+          .saveReaderSettings({
+            theme: adjusted.readerTheme,
+            fontFamily: adjusted.readerFontFamily,
+            fontSize: adjusted.readerFontSize,
+            lineHeight: adjusted.readerLineHeight,
+            pageMargin: adjusted.readerMargin,
+            readingWidth: adjusted.readerWidth,
+            readingMode: adjusted.readerMode,
+            pdfZoomMode: adjusted.pdfZoomMode,
+            pdfZoomPercent: adjusted.pdfZoomPercent,
+            pdfViewMode: adjusted.pdfViewMode,
+          })
+          .catch(() => {
+            // Non-fatal
+          });
+      }
       void libraryBackendService
         .updateOcrSettings({
-          enabled: next.ocrEnabled,
-          language: next.ocrLanguage,
-          dpi: next.ocrDpi,
-          parallel_workers: next.ocrParallelWorkers,
-          auto_ocr: next.ocrAuto,
-          retry_failed_ocr: next.ocrRetryFailed,
-          max_memory_mb: next.ocrMaxMemoryMb,
+          enabled: adjusted.ocrEnabled,
+          language: adjusted.ocrLanguage,
+          dpi: adjusted.ocrDpi,
+          parallel_workers: adjusted.ocrParallelWorkers,
+          auto_ocr: adjusted.ocrAuto,
+          retry_failed_ocr: adjusted.ocrRetryFailed,
+          max_memory_mb: adjusted.ocrMaxMemoryMb,
         })
         .then(() => libraryBackendService.getOcrCapabilities())
         .then((cap) => setOcrCapabilities(cap))
@@ -1746,20 +1804,22 @@ export function useLibraryState() {
 
   const selectExportDestination = async (format: ExportFormat): Promise<string | null> => {
     if (!isDesktopMode) return null;
-    if (format === 'zip') {
-      return libraryBackendService.selectExportZipPath();
+    if (format === 'zip' || format === 'uolbackup') {
+      return libraryBackendService.selectExportZipPath(format);
     }
     return libraryBackendService.selectFolder('Pilih Folder Tujuan Ekspor Perpustakaan');
   };
 
   const startDesktopExport = async (options: {
     exportFormat: ExportFormat;
+    exportScope?: ExportScope;
     destinationPath: string;
     folderPrefix?: string;
   }): Promise<ExportProgressSnapshot> => {
     return libraryBackendService.startExportAsync({
       exportFormat: options.exportFormat,
-      ...(options.exportFormat === 'zip'
+      exportScope: options.exportScope ?? 'full',
+      ...(options.exportFormat === 'zip' || options.exportFormat === 'uolbackup'
         ? { zipFilePath: options.destinationPath }
         : { exportTargetDir: options.destinationPath }),
       folderPrefix: options.folderPrefix || undefined,

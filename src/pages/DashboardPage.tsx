@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   FileUp,
   FolderPlus,
+  MoreHorizontal,
   PackageCheck,
   PackageOpen,
   Pause,
@@ -13,7 +15,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatBytes, formatDateTimeId, isDocumentIndexed } from '../services/formatters';
 import { BackendLibraryStatistics } from '../services/libraryBackendService';
 import {
@@ -83,8 +85,21 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const directFileInputRef = useRef<HTMLInputElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResettingDb, setIsResettingDb] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(ev.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [moreMenuOpen]);
 
   const totalDocs = isDesktopMode && desktopStats ? desktopStats.total_documents : documents.length;
   const totalPdf =
@@ -231,22 +246,6 @@ export function DashboardPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {onOpenDirectFile && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isDesktopMode) {
-                  onOpenDirectFile();
-                } else {
-                  directFileInputRef.current?.click();
-                }
-              }}
-              className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <FileUp className="h-3.5 w-3.5" />
-              <span>Buka File di Reader...</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => {
@@ -278,31 +277,84 @@ export function DashboardPage({
             <Search className="h-3.5 w-3.5" />
             <span>Cari Dokumen</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('impor')}
-            className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <PackageOpen className="h-3.5 w-3.5" />
-            <span>Import Library</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenExportModal}
-            className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <PackageCheck className="h-3.5 w-3.5" />
-            <span>Export Library</span>
-          </button>
-          <button
-            type="button"
-            disabled={isResettingDb}
-            onClick={() => setConfirmResetOpen((prev) => !prev)}
-            className="inline-flex items-center gap-2 rounded-md border border-rose-200 bg-white px-3.5 py-2 text-xs font-medium whitespace-nowrap text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>Reset Database</span>
-          </button>
+
+          <div ref={moreMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setMoreMenuOpen((prev) => !prev)}
+              aria-expanded={moreMenuOpen}
+              aria-haspopup="menu"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+              <span>Menu Lainnya</span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+
+            {moreMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 z-20 mt-1.5 w-60 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+              >
+                {onOpenDirectFile && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      if (isDesktopMode) {
+                        onOpenDirectFile();
+                      } else {
+                        directFileInputRef.current?.click();
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <FileUp className="h-3.5 w-3.5 shrink-0" />
+                    <span>Buka File di Reader...</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenExportModal();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <PackageCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>Ekspor Perpustakaan (.uolbackup)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onNavigate('impor');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <PackageOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span>Impor Perpustakaan</span>
+                </button>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isResettingDb}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setConfirmResetOpen((prev) => !prev);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>Reset Database</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

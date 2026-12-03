@@ -307,26 +307,28 @@ def handle_command(
         target_dir = payload.get("export_target_dir") or ""
         zip_path = payload.get("zip_file_path")
         export_format = str(payload.get("export_format", "folder")).lower()
+        export_scope = str(payload.get("export_scope", "full")).lower()
         folder_prefix = str(payload.get("folder_prefix", "") or "")
-        if not src_root:
+        if export_scope == "full" and not src_root:
             return err("Folder koleksi sumber belum ditentukan.")
         if export_format == "folder" and (not isinstance(target_dir, str) or not target_dir.strip()):
             return err("Parameter export_target_dir wajib diisi untuk format folder.")
-        if export_format == "zip" and not (
+        if export_format in ("zip", "uolbackup") and not (
             (isinstance(zip_path, str) and zip_path.strip())
             or (isinstance(target_dir, str) and target_dir.strip())
         ):
-            return err("Lokasi berkas ZIP tujuan wajib dipilih.")
+            return err("Lokasi berkas paket ekspor tujuan wajib dipilih.")
         resolved_target_dir = target_dir if isinstance(target_dir, str) and target_dir.strip() else str(Path(str(zip_path)).parent)
         out_path = export_library_package(
             db,
             src_root,
             resolved_target_dir,
             export_format=export_format,
+            export_scope=export_scope,
             folder_prefix=folder_prefix,
             zip_file_path=zip_path,
         )
-        return ok({"export_path": str(out_path), "export_format": export_format})
+        return ok({"export_path": str(out_path), "export_format": export_format, "export_scope": export_scope})
 
     if action == "start_export_async":
         active_exporter = exporter or LibraryExporter(db)
@@ -334,8 +336,9 @@ def handle_command(
         target_dir = payload.get("export_target_dir") or ""
         zip_path = payload.get("zip_file_path")
         export_format = str(payload.get("export_format", "folder")).lower()
+        export_scope = str(payload.get("export_scope", "full")).lower()
         folder_prefix = str(payload.get("folder_prefix", "") or "")
-        if not src_root:
+        if export_scope == "full" and not src_root:
             return err("Folder koleksi sumber belum ditentukan.")
         resolved_target_dir = (
             target_dir
@@ -348,6 +351,7 @@ def handle_command(
             src_root,
             resolved_target_dir,
             export_format=export_format,
+            export_scope=export_scope,
             folder_prefix=folder_prefix,
             zip_file_path=zip_path,
         )

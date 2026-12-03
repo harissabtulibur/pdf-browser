@@ -27,6 +27,29 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Configure optional Android Release Keystore from CI Secrets
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_NAME: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEYSTORE_PASS:-}" ] && [ -n "${KEY_ALIAS_NAME:-}" ] && [ -n "${KEY_PASS:-}" ]; then
+            KS_FILE="${RUNNER_TEMP}/uol-release.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS_FILE"
+            echo "ANDROID_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${KEY_ALIAS_NAME}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+            echo "Release keystore configured from GitHub Secrets."
+          else
+            echo "ANDROID_RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_* secrets not set; release build will emit app-release-unsigned.apk cleanly without debug signing keys."
+          fi
+
       - name: Download & verify Android offline tessdata (ind + eng, tessdata_fast 4.1.0)
         shell: bash
         run: |
@@ -87,8 +110,10 @@ jobs:
             "android/app/src/main/java/com/uol/library/MainActivity.kt"
             "android/app/src/main/java/com/uol/library/ocr/AndroidTesseractOcrEngine.kt"
             "android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt"
+            "android/app/src/main/java/com/uol/library/data/UolBackupImporter.kt"
             "android/app/src/main/java/com/uol/library/reader/ExternalPdfOpener.kt"
             "android/app/src/main/java/com/uol/library/reader/InternalPdfReaderScreen.kt"
+            "android/app/src/main/java/com/uol/library/reader/InternalEpubReaderScreen.kt"
             "android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt"
           )
           for src in "${required_sources[@]}"; do
@@ -101,12 +126,19 @@ jobs:
           grep -q "Cari di sini" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
           grep -q "Buka PDF Asli" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
           grep -q "ModalNavigationDrawer" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
+          grep -q "Impor dari Windows" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
           grep -q "recoverInterruptedOcrJobs" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
           grep -q "markRemainingJobsCancelled" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
+          grep -q "relinkDocuments" android/app/src/main/java/com/uol/library/data/UolBackupImporter.kt
 
-          leaked=$(find android -type f \( -name "*.exe" -o -name "*.dll" -o -name "*.db" -o -name "*.db-wal" -o -name "*.pdf" -o -name "*.epub" \) || true)
+          if grep -q 'signingConfigs.getByName("debug")' android/app/build.gradle.kts; then
+            echo "Release build tidak boleh menggunakan debug signingConfig!" >&2
+            exit 1
+          fi
+
+          leaked=$(find android -type f \( -name "*.exe" -o -name "*.dll" -o -name "*.db" -o -name "*.db-wal" -o -name "*.pdf" -o -name "*.epub" -o -name "*.keystore" -o -name "*.jks" \) || true)
           if [ -n "$leaked" ]; then
-            echo "Ditemukan biner Windows atau dokumen/database pribadi di android/:" >&2
+            echo "Ditemukan biner terlarang, keystore, atau dokumen/database pribadi di android/:" >&2
             echo "$leaked" >&2
             exit 1
           fi
@@ -118,40 +150,48 @@ jobs:
           set -euo pipefail
           gradle :app:compileDebugKotlin :app:compileReleaseKotlin :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Verify APK payloads (Tesseract4Android .so libs, tessdata, and Phase 7 code)
+      - name: Verify dual APK payloads (Debug + Release, Tesseract4Android .so libs, tessdata)
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p android/dist
 
-          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
           DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_SIGNED_APK="android/app/build/outputs/apk/release/app-release.apk"
+          RELEASE_UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
 
-          if [ ! -f "$RELEASE_APK" ]; then
-            echo "Build Android gagal: $RELEASE_APK tidak ditemukan." >&2
-            exit 1
-          fi
           if [ ! -f "$DEBUG_APK" ]; then
-            echo "Build Android gagal: $DEBUG_APK tidak ditemukan." >&2
+            echo "Build Android Debug gagal: $DEBUG_APK tidak ditemukan." >&2
             exit 1
           fi
 
-          cp "$RELEASE_APK" android/dist/UniversalOfflineLibrary-Android.apk
-          cp "$DEBUG_APK" android/dist/UniversalOfflineLibrary-Android-debug.apk
+          RELEASE_STATUS="SIGNED"
+          if [ -f "$RELEASE_SIGNED_APK" ]; then
+            RELEASE_SOURCE="$RELEASE_SIGNED_APK"
+          elif [ -f "$RELEASE_UNSIGNED_APK" ]; then
+            RELEASE_SOURCE="$RELEASE_UNSIGNED_APK"
+            RELEASE_STATUS="UNSIGNED (keystore secret ANDROID_KEYSTORE_* belum diatur)"
+          else
+            echo "Build Android Release gagal: tidak ditemukan app-release.apk maupun app-release-unsigned.apk." >&2
+            exit 1
+          fi
 
-          python3 - <<'PY'
+          cp "$DEBUG_APK" android/dist/UniversalOfflineLibrary-debug.apk
+          cp "$RELEASE_SOURCE" android/dist/UniversalOfflineLibrary-release.apk
+
+          RELEASE_STATUS="$RELEASE_STATUS" python3 - <<'PY'
           import os
           import zipfile
           from pathlib import Path
 
           apks = [
-              Path("android/dist/UniversalOfflineLibrary-Android.apk"),
-              Path("android/dist/UniversalOfflineLibrary-Android-debug.apk"),
+              ("Debug APK", Path("android/dist/UniversalOfflineLibrary-debug.apk")),
+              ("Release APK", Path("android/dist/UniversalOfflineLibrary-release.apk")),
           ]
 
-          summary_lines = ["### Universal Offline Library — Android APK Build Summary"]
+          summary_lines = ["### Universal Offline Library — Android Dual APK Build Summary"]
 
-          for apk_path in apks:
+          for label, apk_path in apks:
               size_bytes = apk_path.stat().st_size
               if size_bytes < 5 * 1024 * 1024:
                   raise SystemExit(f"Ukuran APK tidak wajar ({size_bytes} bytes): {apk_path}")
@@ -169,7 +209,6 @@ jobs:
                       if req not in info_map:
                           raise SystemExit(f"Komponen wajib hilang dari {apk_path.name}: {req}")
 
-                  # Confirm tessdata is stored uncompressed for offline extraction reliability
                   for td in ("assets/tessdata/ind.traineddata", "assets/tessdata/eng.traineddata"):
                       if info_map[td].compress_type != zipfile.ZIP_STORED:
                           raise SystemExit(f"{td} di {apk_path.name} harus uncompressed (ZIP_STORED).")
@@ -191,8 +230,9 @@ jobs:
 
                   abis = sorted({n.split("/")[1] for n in tess_so if len(n.split("/")) >= 3})
                   mb = round(size_bytes / (1024 * 1024), 2)
-                  print(f"Verified {apk_path} ({mb} MB) | ABIs: {abis} | tess_so={len(tess_so)} | lept_so={len(lept_so)}")
-                  summary_lines.append(f"- **{apk_path.name}**: **{mb} MB** (ABIs: `{', '.join(abis)}`)")
+                  print(f"Verified {label}: {apk_path} ({mb} MB) | ABIs: {abis} | tess_so={len(tess_so)} | lept_so={len(lept_so)}")
+                  extra = f" — Status Signing: `{os.environ.get('RELEASE_STATUS', '')}`" if "Release" in label else ""
+                  summary_lines.append(f"- **{label} (`{apk_path.name}`)**: **{mb} MB** (ABIs: `{', '.join(abis)}`){extra}")
 
           summary_lines.append("- **Bundled Android OCR**: `Tesseract4Android` native `.so` + `assets/tessdata/ind.traineddata` & `eng.traineddata`")
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -201,9 +241,16 @@ jobs:
                   fh.write("\n".join(summary_lines) + "\n")
           PY
 
-      - name: Upload Android APK Artifact
+      - name: Upload Android Debug APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: UniversalOfflineLibrary-Android
-          path: android/dist/*.apk
+          name: UniversalOfflineLibrary-Android-Debug
+          path: android/dist/UniversalOfflineLibrary-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Android Release APK Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: UniversalOfflineLibrary-Android-Release
+          path: android/dist/UniversalOfflineLibrary-release.apk
           if-no-files-found: error

@@ -1,10 +1,12 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  Database,
   Download,
   FileArchive,
   FolderArchive,
   FolderOpen,
+  Smartphone,
   Square,
   X,
 } from 'lucide-react';
@@ -13,6 +15,7 @@ import { formatBytes } from '../services/formatters';
 import {
   ExportFormat,
   ExportProgressSnapshot,
+  ExportScope,
   FolderNode,
   LibraryDocument,
 } from '../types/library';
@@ -27,6 +30,7 @@ interface ExportModalProps {
   onSelectExportDestination: (format: ExportFormat) => Promise<string | null>;
   onStartDesktopExport: (options: {
     exportFormat: ExportFormat;
+    exportScope: ExportScope;
     destinationPath: string;
     folderPrefix?: string;
   }) => Promise<ExportProgressSnapshot>;
@@ -34,6 +38,28 @@ interface ExportModalProps {
   onCancelExport: () => Promise<ExportProgressSnapshot>;
   onExported: (message: string) => void;
 }
+
+const SCOPE_OPTIONS: Array<{
+  id: ExportScope;
+  title: string;
+  desc: string;
+}> = [
+  {
+    id: 'full',
+    title: '3. Paket Lengkap (DB + OCR + File PDF/EPUB)',
+    desc: 'Database, indeks pencarian, OCR, bookmark, catatan, riwayat, dan semua file asli sesuai struktur folder.',
+  },
+  {
+    id: 'db_ocr_index',
+    title: '2. Database + Indeks + Hasil OCR (Tanpa File)',
+    desc: 'Semua teks ekstrak, hasil OCR, indeks FTS5, bookmark, dan catatan tanpa file PDF/EPUB (untuk relink folder di Android).',
+  },
+  {
+    id: 'db_only',
+    title: '1. Database & Metadata Saja (Sangat Ringan)',
+    desc: 'Hanya struktur folder, daftar dokumen, bookmark, catatan, dan riwayat tanpa teks/OCR dan tanpa file PDF/EPUB.',
+  },
+];
 
 export function ExportModal({
   open,
@@ -48,7 +74,8 @@ export function ExportModal({
   onCancelExport,
   onExported,
 }: ExportModalProps) {
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('folder');
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('uolbackup');
+  const [exportScope, setExportScope] = useState<ExportScope>('full');
   const [folderPrefix, setFolderPrefix] = useState<string>('');
   const [destinationPath, setDestinationPath] = useState<string>('');
   const [progress, setProgress] = useState<ExportProgressSnapshot | null>(null);
@@ -62,7 +89,7 @@ export function ExportModal({
           setProgress(snap);
           if (snap.state === 'completed') {
             onExported(
-              `Ekspor ${snap.exportFormat.toUpperCase()} selesai (${snap.processedFiles} dokumen) ke ${snap.exportPath}`,
+              `Ekspor ${snap.exportFormat.toUpperCase()} (${snap.exportScope ?? exportScope}) selesai (${snap.processedFiles} dokumen) ke ${snap.exportPath}`,
             );
           } else if (snap.state === 'error' && snap.error) {
             setErrorMsg(snap.error);
@@ -73,7 +100,7 @@ export function ExportModal({
         });
     }, 350);
     return () => window.clearInterval(timer);
-  }, [open, isDesktopMode, progress?.state, onPollExportProgress, onExported]);
+  }, [open, isDesktopMode, progress?.state, onPollExportProgress, onExported, exportScope]);
 
   if (!open) return null;
 
@@ -90,7 +117,8 @@ export function ExportModal({
 
   const pdfCount = scopedDocs.filter((d) => d.format === 'PDF').length;
   const epubCount = scopedDocs.filter((d) => d.format === 'EPUB').length;
-  const totalBytes = scopedDocs.reduce((acc, d) => acc + d.fileSizeBytes, 0);
+  const includesFiles = exportScope === 'full';
+  const totalBytes = includesFiles ? scopedDocs.reduce((acc, d) => acc + d.fileSizeBytes, 0) : 0;
 
   const handleChooseDestination = async () => {
     setErrorMsg(null);
@@ -106,8 +134,10 @@ export function ExportModal({
 
   const handleStartExport = async () => {
     setErrorMsg(null);
-    if (!activeLibraryRoot) {
-      setErrorMsg('Folder perpustakaan aktif belum disetel. Pindai folder koleksi terlebih dahulu.');
+    if (includesFiles && !activeLibraryRoot) {
+      setErrorMsg(
+        'Folder perpustakaan aktif belum disetel. Pindai folder koleksi terlebih dahulu atau pilih cakupan Database/OCR saja.',
+      );
       return;
     }
     let target = destinationPath;
@@ -120,6 +150,7 @@ export function ExportModal({
     try {
       const snap = await onStartDesktopExport({
         exportFormat,
+        exportScope,
         destinationPath: target,
         folderPrefix: folderPrefix || undefined,
       });
@@ -131,12 +162,21 @@ export function ExportModal({
 
   const handleDownloadManifestPreview = () => {
     const payload = {
+      uolbackup_header: {
+        magic: 'UOLBACKUP',
+        format_version: '2.0.0',
+        export_format: exportFormat,
+        export_scope: exportScope,
+        includes_files: includesFiles,
+        includes_ocr_and_index: exportScope !== 'db_only',
+      },
       library_info: {
         app_name: 'UNIVERSAL OFFLINE LIBRARY',
-        package_format_version: '1.0.0',
+        package_format_version: '2.0.0',
         schema_version: 5,
         exported_at: new Date().toISOString(),
         export_format: exportFormat,
+        export_scope: exportScope,
         folder_prefix: folderPrefix,
         document_count: scopedDocs.length,
         pdf_count: pdfCount,
@@ -153,6 +193,7 @@ export function ExportModal({
           file_hash: d.fileHash,
           file_size: d.fileSizeBytes,
           indexing_status: d.indexingStatus,
+          included_in_package: includesFiles,
         })),
       },
     };
@@ -161,10 +202,10 @@ export function ExportModal({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'UniversalOfflineLibrary_Export_ManifestPreview.json';
+    link.download = 'UniversalOfflineLibrary_Backup_ManifestPreview.json';
     link.click();
     URL.revokeObjectURL(url);
-    onExported('Mengunduh pratinjau manifest paket UniversalOfflineLibrary_Export (DEMO).');
+    onExported('Mengunduh pratinjau manifest paket .uolbackup (DEMO).');
     onClose();
   };
 
@@ -184,11 +225,11 @@ export function ExportModal({
                 id="export-modal-title"
                 className="text-base font-semibold text-slate-900 dark:text-slate-100"
               >
-                Export Library (Windows ↔ Windows / Android)
+                Ekspor Perpustakaan (Windows → Android / PC)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Paket portabel lengkap dengan <code className="font-mono-data">library.db</code>,
-                indeks FTS5, bookmark, catatan, riwayat, dan file PDF/EPUB asli.
+                Ekspor <code className="font-mono-data">library.db</code>, hasil OCR, indeks FTS5,
+                bookmark, catatan, riwayat, dan file PDF/EPUB tanpa mengubah koleksi asli.
               </p>
             </div>
           </div>
@@ -203,13 +244,59 @@ export function ExportModal({
           </button>
         </div>
 
-        {/* Format & Scope Selection */}
-        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        {/* Scope Selection (3 Modes) */}
+        <div className="mt-5 space-y-2">
+          <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+            <Database className="h-3.5 w-3.5" />
+            <span>Isi Paket Ekspor</span>
+          </label>
+          <div className="grid grid-cols-1 gap-2">
+            {SCOPE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={isRunning}
+                onClick={() => setExportScope(opt.id)}
+                className={`rounded-md border px-3.5 py-2.5 text-left transition-colors ${
+                  exportScope === opt.id
+                    ? 'border-slate-900 bg-slate-50 dark:border-slate-100 dark:bg-slate-800/70'
+                    : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:hover:bg-slate-900'
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {opt.title}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {opt.desc}
+                </p>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Format & Folder Selection */}
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Format Paket Export
+              Format Paket Ekspor
             </label>
-            <div className="mt-1.5 grid grid-cols-2 gap-2">
+            <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => {
+                  setExportFormat('uolbackup');
+                  setDestinationPath('');
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-[11px] font-medium ${
+                  exportFormat === 'uolbackup'
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-950'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5 shrink-0" />
+                <span>.uolbackup</span>
+              </button>
               <button
                 type="button"
                 disabled={isRunning}
@@ -217,14 +304,14 @@ export function ExportModal({
                   setExportFormat('folder');
                   setDestinationPath('');
                 }}
-                className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-medium ${
+                className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-[11px] font-medium ${
                   exportFormat === 'folder'
                     ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-950'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
                 }`}
               >
-                <FolderOpen className="h-3.5 w-3.5" />
-                <span>Folder Export</span>
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>Folder</span>
               </button>
               <button
                 type="button"
@@ -233,21 +320,21 @@ export function ExportModal({
                   setExportFormat('zip');
                   setDestinationPath('');
                 }}
-                className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-medium ${
+                className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-[11px] font-medium ${
                   exportFormat === 'zip'
                     ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-950'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
                 }`}
               >
-                <FileArchive className="h-3.5 w-3.5" />
-                <span>File ZIP</span>
+                <FileArchive className="h-3.5 w-3.5 shrink-0" />
+                <span>ZIP</span>
               </button>
             </div>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Cakupan Dokumen
+              Cakupan Folder
             </label>
             <select
               disabled={isRunning}
@@ -280,15 +367,15 @@ export function ExportModal({
             </div>
           </div>
           <div>
-            <div className="text-slate-500 dark:text-slate-400">Perkiraan Ukuran</div>
+            <div className="text-slate-500 dark:text-slate-400">Ukuran File Dokumen</div>
             <div className="mt-0.5 font-mono-data font-semibold text-slate-900 dark:text-slate-100">
-              {formatBytes(totalBytes)}
+              {includesFiles ? formatBytes(totalBytes) : '0 B (Database saja)'}
             </div>
           </div>
           <div>
-            <div className="text-slate-500 dark:text-slate-400">Portabilitas</div>
+            <div className="text-slate-500 dark:text-slate-400">Verifikasi Paket</div>
             <div className="mt-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-              Relative Path + SHA-256
+              Header + SHA-256
             </div>
           </div>
         </div>
@@ -296,22 +383,38 @@ export function ExportModal({
         {/* Package Structure Preview */}
         <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3.5 font-mono-data text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
           <div>
-            {exportFormat === 'zip'
-              ? 'UniversalOfflineLibrary_Export.zip'
-              : 'UniversalOfflineLibrary_Export/'}
+            {exportFormat === 'uolbackup'
+              ? 'UniversalOfflineLibrary_Backup.uolbackup'
+              : exportFormat === 'zip'
+                ? 'UniversalOfflineLibrary_Export.zip'
+                : 'UniversalOfflineLibrary_Export/'}
           </div>
-          <div>├── library.db (SQLite + FTS5 + bookmark, catatan, riwayat, pengaturan)</div>
-          <div>├── library_info.json (versi skema v5 · versi paket 1.0.0 · kompatibilitas)</div>
-          <div>├── manifest.json ({scopedDocs.length} berkas + hash SHA-256)</div>
-          <div>├── documents/ (struktur folder bertingkat asli tanpa absolute path Windows)</div>
-          <div>├── images/</div>
-          <div>└── thumbnails/</div>
+          <div>├── uolbackup_header.json (magic UOLBACKUP · format v2.0.0 · cakupan {exportScope})</div>
+          <div>
+            ├── library.db (
+            {exportScope === 'db_only'
+              ? 'SQLite + metadata, folder, bookmark, catatan, riwayat — tanpa teks/OCR'
+              : 'SQLite + FTS5 + hasil OCR halaman + bookmark, catatan, riwayat'}
+            )
+          </div>
+          <div>├── library_info.json (versi skema v5 · statistik OCR · kompatibilitas Android)</div>
+          <div>├── manifest.json ({scopedDocs.length} dokumen · relative path · SHA-256)</div>
+          <div>
+            └── documents/{' '}
+            {includesFiles
+              ? '(file PDF/EPUB asli dengan struktur folder bertingkat)'
+              : '(kosong — berkas fisik ditautkan ulang di Android / PC tujuan)'}
+          </div>
         </div>
 
         {isDesktopMode && (
           <div className="mt-4 space-y-2">
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              {exportFormat === 'zip' ? 'Lokasi Simpan File ZIP' : 'Folder Tujuan Ekspor'}
+              {exportFormat === 'uolbackup'
+                ? 'Lokasi Simpan File .uolbackup'
+                : exportFormat === 'zip'
+                  ? 'Lokasi Simpan File ZIP'
+                  : 'Folder Tujuan Ekspor'}
             </label>
             <div className="flex flex-col gap-2 sm:flex-row">
               <input
@@ -319,9 +422,11 @@ export function ExportModal({
                 readOnly
                 value={destinationPath}
                 placeholder={
-                  exportFormat === 'zip'
-                    ? 'Pilih lokasi file UniversalOfflineLibrary_Export.zip...'
-                    : 'Pilih folder tujuan (Flashdisk / SSD / Folder Lokal)...'
+                  exportFormat === 'uolbackup'
+                    ? 'Pilih lokasi file UniversalOfflineLibrary_Backup.uolbackup...'
+                    : exportFormat === 'zip'
+                      ? 'Pilih lokasi file UniversalOfflineLibrary_Export.zip...'
+                      : 'Pilih folder tujuan (Flashdisk / SSD / Folder Lokal)...'
                 }
                 className="flex-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 font-mono-data text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               />
@@ -384,10 +489,11 @@ export function ExportModal({
         )}
 
         <div className="mt-4 rounded-md border border-slate-200 bg-slate-50/70 p-3 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-          <strong>Cara Transfer via USB / SSD Eksternal / HP Android (MTP):</strong> Salin folder{' '}
-          <code className="font-mono-data">UniversalOfflineLibrary_Export</code> atau berkas{' '}
-          <code className="font-mono-data">.zip</code> hasil ekspor ke flashdisk, SSD eksternal,
-          atau penyimpanan ponsel Android lewat kabel USB tanpa driver tambahan.
+          <strong>Cara Pindahkan ke Android:</strong> Salin berkas{' '}
+          <code className="font-mono-data">.uolbackup</code> ke penyimpanan HP Android lewat kabel USB,
+          SD card, atau transfer lokal, lalu buka menu{' '}
+          <strong>Impor Perpustakaan dari Windows</strong> di aplikasi Android tanpa perlu mengindeks
+          atau menjalankan OCR ulang.
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
@@ -421,9 +527,11 @@ export function ExportModal({
               <span>
                 {isRunning
                   ? 'Sedang Mengekspor...'
-                  : exportFormat === 'zip'
-                    ? 'Mulai Export ZIP'
-                    : 'Mulai Export Folder'}
+                  : exportFormat === 'uolbackup'
+                    ? 'Ekspor .uolbackup'
+                    : exportFormat === 'zip'
+                      ? 'Ekspor ZIP'
+                      : 'Ekspor Folder'}
               </span>
             </button>
           ) : (

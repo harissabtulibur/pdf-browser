@@ -1,4 +1,4 @@
-import { FileUp, FolderPlus, Menu, Moon, Search, Sun } from 'lucide-react';
+import { FileUp, FolderPlus, Menu, Monitor, Moon, Search, Sun } from 'lucide-react';
 import { FormEvent, useRef } from 'react';
 import { NavSection, ThemeMode } from '../types/library';
 
@@ -128,11 +128,26 @@ export function TopBar({
         <button
           type="button"
           onClick={onToggleTheme}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          title={theme === 'dark' ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
-          aria-label="Ubah tema terang atau gelap"
+          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+          title={
+            theme === 'light'
+              ? 'Tema Terang (klik untuk Mode Gelap)'
+              : theme === 'dark'
+                ? 'Tema Gelap (klik untuk Ikuti Sistem)'
+                : 'Tema Ikuti Sistem (klik untuk Mode Terang)'
+          }
+          aria-label="Ubah tema terang, gelap, atau sistem"
         >
-          {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          {theme === 'dark' ? (
+            <Moon className="h-4 w-4" />
+          ) : theme === 'system' ? (
+            <Monitor className="h-4 w-4" />
+          ) : (
+            <Sun className="h-4 w-4" />
+          )}
+          <span className="hidden xl:inline">
+            {theme === 'dark' ? 'Gelap' : theme === 'system' ? 'Sistem' : 'Terang'}
+          </span>
         </button>
 
         {onOpenDirectFile && (

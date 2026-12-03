@@ -3,6 +3,7 @@ package com.uol.library.reader
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,6 +25,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.ZoomIn
@@ -52,16 +55,32 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private val DARK_INVERT_COLOR_FILTER = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
+
 /**
  * Offline single-page PDF reader built on native Android PdfRenderer (safe for 4 GB RAM).
+ * Supports both local File paths and Android SAF content:// URIs, plus a non-destructive night
+ * display filter synced with app theme (never modifies the original PDF binary).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,15 +90,18 @@ fun InternalPdfReaderScreen(
     filePath: String,
     relativePath: String,
     initialPage: Int,
+    initialDarkInvert: Boolean = false,
     onClose: () -> Unit,
     onPageChanged: (page: Int, totalPages: Int) -> Unit,
     onAddBookmark: (page: Int, label: String) -> Unit,
     onAddNote: (page: Int, noteText: String) -> Unit,
-    onOpenExternalPdf: (relativePath: String, page: Int) -> Unit,
+    onOpenExternalPdf: (sourcePathOrUri: String, page: Int) -> Unit,
 ) {
+    val context = LocalContext.current
     var currentPage by remember(documentId, initialPage) { mutableIntStateOf(initialPage.coerceAtLeast(1)) }
     var totalPages by remember(documentId) { mutableIntStateOf(1) }
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
+    var nightInvert by remember(documentId, initialDarkInvert) { mutableStateOf(initialDarkInvert) }
     var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var renderError by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
@@ -95,12 +117,18 @@ fun InternalPdfReaderScreen(
         val oldBitmap = renderedBitmap
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val file = File(filePath)
-                if (!file.exists()) {
-                    throw IllegalStateException("Berkas PDF tidak ditemukan di $filePath")
+                val pfd = if (filePath.startsWith("content://")) {
+                    context.contentResolver.openFileDescriptor(Uri.parse(filePath), "r")
+                        ?: throw IllegalStateException("Tidak dapat membuka dokumen PDF dari folder SAF.")
+                } else {
+                    val file = File(filePath)
+                    if (!file.exists()) {
+                        throw IllegalStateException("Berkas PDF tidak ditemukan di perangkat ($relativePath). Gunakan Relink Folder jika file berada di penyimpanan lain.")
+                    }
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 }
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    PdfRenderer(pfd).use { renderer ->
+                pfd.use { descriptor ->
+                    PdfRenderer(descriptor).use { renderer ->
                         val count = renderer.pageCount.coerceAtLeast(1)
                         val clampedPage = currentPage.coerceIn(1, count)
                         renderer.openPage(clampedPage - 1).use { page ->
@@ -158,6 +186,12 @@ fun InternalPdfReaderScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { nightInvert = !nightInvert }) {
+                        Icon(
+                            imageVector = if (nightInvert) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = if (nightInvert) "Tampilan Kertas Terang" else "Filter Mode Malam PDF",
+                        )
+                    }
                     IconButton(onClick = {
                         bookmarkLabel = "Halaman $currentPage — $documentTitle"
                         showBookmarkDialog = true
@@ -170,7 +204,7 @@ fun InternalPdfReaderScreen(
                     }) {
                         Icon(Icons.Default.NoteAdd, contentDescription = "Tambah Catatan")
                     }
-                    IconButton(onClick = { onOpenExternalPdf(relativePath, currentPage) }) {
+                    IconButton(onClick = { onOpenExternalPdf(filePath, currentPage) }) {
                         Icon(Icons.Default.OpenInNew, contentDescription = "Buka PDF Asli")
                     }
                 },
@@ -220,7 +254,10 @@ fun InternalPdfReaderScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(
+                    if (nightInvert) androidx.compose.ui.graphics.Color(0xFF0B1120)
+                    else MaterialTheme.colorScheme.surfaceVariant,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -231,7 +268,7 @@ fun InternalPdfReaderScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(renderError ?: "Error", color = MaterialTheme.colorScheme.error)
-                    Button(onClick = { onOpenExternalPdf(relativePath, currentPage) }) {
+                    Button(onClick = { onOpenExternalPdf(filePath, currentPage) }) {
                         Text("Buka PDF Asli")
                     }
                 }
@@ -250,6 +287,7 @@ fun InternalPdfReaderScreen(
                             bitmap = renderedBitmap!!.asImageBitmap(),
                             contentDescription = "Halaman $currentPage dari $documentTitle",
                             contentScale = ContentScale.Fit,
+                            colorFilter = if (nightInvert) DARK_INVERT_COLOR_FILTER else null,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

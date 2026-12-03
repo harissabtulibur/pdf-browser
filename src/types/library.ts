@@ -353,7 +353,7 @@ export interface ActivityEvent {
   timestamp: string;
 }
 
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'light' | 'dark' | 'system';
 export type UiFontScale = 'small' | 'medium' | 'large';
 export type ReaderTheme = 'light' | 'sepia' | 'dark';
 export type ReaderFontFamily = 'serif' | 'sans' | 'mono';
@@ -384,6 +384,7 @@ export interface ReaderSettingsScopePayload {
 
 export interface AppSettings {
   theme: ThemeMode;
+  syncReaderThemeWithApp?: boolean;
   language: 'id';
   uiFontScale: UiFontScale;
   readerTheme: ReaderTheme;
@@ -519,12 +520,14 @@ export interface DesktopRuntimeInfo {
   dbPath: string;
 }
 
-export type ExportFormat = 'folder' | 'zip';
+export type ExportFormat = 'folder' | 'zip' | 'uolbackup';
+export type ExportScope = 'full' | 'db_ocr_index' | 'db_only';
 
 export interface ExportProgressSnapshot {
   state: 'idle' | 'running' | 'completed' | 'cancelled' | 'error';
   phase: 'idle' | 'preparing_db' | 'copying' | 'packaging_zip' | 'finalizing' | 'completed';
   exportFormat: ExportFormat;
+  exportScope?: ExportScope;
   folderPrefix: string;
   totalFiles: number;
   processedFiles: number;
@@ -544,11 +547,16 @@ export type ImportMode = 'new_library' | 'merge' | 'cancel';
 
 export interface ImportValidationResult {
   isValid: boolean;
-  sourceType: 'folder' | 'zip';
+  sourceType: 'folder' | 'zip' | 'uolbackup';
   sourcePath: string;
   packageFormatVersion: string | null;
   schemaVersion: number | null;
   exportedAt: string | null;
+  exportScope?: ExportScope;
+  includesFiles?: boolean;
+  includesOcrAndIndex?: boolean;
+  ocrPagesCount?: number;
+  textPagesCount?: number;
   totalManifestFiles: number;
   pdfCount: number;
   epubCount: number;

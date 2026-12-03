@@ -774,6 +774,7 @@ export const DEMO_ACTIVITIES: ActivityEvent[] = [
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
+  syncReaderThemeWithApp: true,
   language: 'id',
   uiFontScale: 'medium',
   readerTheme: 'light',

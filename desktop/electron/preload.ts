@@ -11,8 +11,8 @@ contextBridge.exposeInMainWorld('uolDesktop', {
     ipcRenderer.invoke('dialog:selectFolder', title),
   selectDocumentFile: (): Promise<string | null> =>
     ipcRenderer.invoke('dialog:selectDocumentFile'),
-  selectExportZipPath: (): Promise<string | null> =>
-    ipcRenderer.invoke('dialog:selectExportZipPath'),
+  selectExportZipPath: (exportFormat?: string): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:selectExportZipPath', exportFormat),
   selectImportZipFile: (): Promise<string | null> =>
     ipcRenderer.invoke('dialog:selectImportZipFile'),
   openReaderFileDialog: (): Promise<{

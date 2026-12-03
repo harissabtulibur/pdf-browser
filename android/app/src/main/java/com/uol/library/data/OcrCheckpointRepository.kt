@@ -24,8 +24,11 @@ data class AndroidSearchResult(
     val format: String,
     val relativePath: String,
     val pageNumber: Int?,
+    val chapterTitle: String?,
+    val sectionIdentifier: String?,
     val snippet: String,
     val matchType: String,
+    val isMissing: Boolean = false,
 )
 
 data class AndroidDocumentItem(
@@ -35,21 +38,31 @@ data class AndroidDocumentItem(
     val format: String,
     val fileName: String,
     val relativePath: String,
+    val folderPath: String,
+    val fileSize: Long,
+    val fileHash: String,
     val totalPages: Int,
+    val extractedPages: Int,
     val ocrPages: Int,
     val failedOcrPages: Int,
     val pendingPages: Int,
+    val totalSections: Int,
     val indexingStatus: String,
     val ocrStatus: String,
     val indexingMessage: String,
+    val isMissing: Boolean = false,
+    val resolvedSourcePathOrUri: String? = null,
+    val linkStatus: String = "UNLINKED",
 )
 
 data class AndroidBookmarkItem(
     val id: Long,
     val documentId: Long,
     val documentTitle: String,
+    val format: String,
     val relativePath: String,
     val pageNumber: Int,
+    val sectionIdentifier: String?,
     val label: String,
     val createdAt: String,
 )
@@ -58,8 +71,10 @@ data class AndroidNoteItem(
     val id: Long,
     val documentId: Long,
     val documentTitle: String,
+    val format: String,
     val relativePath: String,
     val pageNumber: Int,
+    val sectionIdentifier: String?,
     val noteText: String,
     val quotedText: String,
     val createdAt: String,
@@ -69,47 +84,84 @@ data class AndroidReadingHistoryItem(
     val id: Long,
     val documentId: Long,
     val documentTitle: String,
+    val format: String,
     val relativePath: String,
     val lastPage: Int,
+    val lastSectionIdentifier: String?,
+    val lastChapterTitle: String?,
     val totalPages: Int,
     val progressPercent: Double,
     val lastReadAt: String,
 )
 
+data class AndroidFolderItem(
+    val id: Long,
+    val parentId: Long?,
+    val folderName: String,
+    val relativePath: String,
+    val documentCount: Int,
+)
+
 data class AndroidDashboardSummary(
     val totalDocuments: Int = 0,
+    val totalPdf: Int = 0,
+    val totalEpub: Int = 0,
+    val totalFolders: Int = 0,
     val totalPages: Int = 0,
+    val extractedTextPages: Int = 0,
     val completedOcrPages: Int = 0,
     val pendingOcrPages: Int = 0,
     val failedOcrPages: Int = 0,
+    val missingDocuments: Int = 0,
+    val linkedDocuments: Int = 0,
     val bookmarkCount: Int = 0,
     val noteCount: Int = 0,
     val historyCount: Int = 0,
 )
 
 /**
- * Shared SQLite WAL repository enforcing Phase 7 v6 schema, OCR per-page checkpointing,
- * crash recovery, FTS5/LIKE search, bookmarks, notes, reading history, and safe PDF registration.
+ * Shared SQLite WAL repository compatible with BOTH Windows `database/schema.sql` library.db
+ * and Android-native OCR checkpoints, bookmarks, notes, reading history, SAF binary links,
+ * FTS5 full-text search, and theme/reader preferences.
  */
-class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db") {
+class OcrCheckpointRepository(
+    private val context: Context,
+    private val dbFileName: String = "library.db",
+) {
 
-    private val dbFile = File(context.filesDir, dbFileName)
+    val dbFile: File
+        get() = File(context.filesDir, dbFileName)
 
     fun openWritableDatabase(): SQLiteDatabase {
         val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
         db.enableWriteAheadLogging()
         db.rawQuery("PRAGMA foreign_keys = ON;", null).close()
-        ensureV6OcrCheckpointSchema(db)
+        ensureCompatibleSchema(db)
         return db
     }
 
     fun ensureV6OcrCheckpointSchema(db: SQLiteDatabase) {
+        ensureCompatibleSchema(db)
+    }
+
+    fun ensureCompatibleSchema(db: SQLiteDatabase) {
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS schema_version (
                 version INTEGER PRIMARY KEY,
-                applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-                description TEXT NOT NULL
+                description TEXT NOT NULL,
+                applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS folders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                parent_id INTEGER REFERENCES folders(id) ON DELETE CASCADE,
+                folder_name TEXT NOT NULL,
+                relative_path TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             );
             """.trimIndent(),
         )
@@ -117,20 +169,61 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
             """
             CREATE TABLE IF NOT EXISTS documents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
                 title TEXT NOT NULL,
-                author TEXT NOT NULL DEFAULT 'Tidak Diketahui',
+                author TEXT DEFAULT 'Tidak Diketahui',
                 format TEXT NOT NULL CHECK (format IN ('PDF', 'EPUB')),
-                file_name TEXT NOT NULL,
                 relative_path TEXT NOT NULL UNIQUE,
+                file_hash TEXT NOT NULL DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
                 total_pages INTEGER NOT NULL DEFAULT 0,
                 extracted_pages INTEGER NOT NULL DEFAULT 0,
                 ocr_pages INTEGER NOT NULL DEFAULT 0,
                 failed_extract_pages INTEGER NOT NULL DEFAULT 0,
                 failed_ocr_pages INTEGER NOT NULL DEFAULT 0,
                 pending_pages INTEGER NOT NULL DEFAULT 0,
+                total_sections INTEGER NOT NULL DEFAULT 0,
                 indexing_status TEXT NOT NULL DEFAULT 'QUEUED',
+                job_status TEXT NOT NULL DEFAULT 'QUEUED',
                 ocr_status TEXT NOT NULL DEFAULT 'NOT_NEEDED',
-                indexing_message TEXT NOT NULL DEFAULT ''
+                ocr_config_hash TEXT NOT NULL DEFAULT '',
+                needs_review INTEGER NOT NULL DEFAULT 0,
+                last_attempt_at TEXT,
+                indexing_message TEXT DEFAULT '',
+                is_duplicate INTEGER NOT NULL DEFAULT 0,
+                duplicate_of_path TEXT,
+                is_missing INTEGER NOT NULL DEFAULT 0,
+                indexed_at TEXT,
+                modified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            """.trimIndent(),
+        )
+        addColumnIfMissing(db, "documents", "folder_id", "INTEGER")
+        addColumnIfMissing(db, "documents", "file_hash", "TEXT NOT NULL DEFAULT ''")
+        addColumnIfMissing(db, "documents", "file_size", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "documents", "total_sections", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "documents", "job_status", "TEXT NOT NULL DEFAULT 'QUEUED'")
+        addColumnIfMissing(db, "documents", "ocr_config_hash", "TEXT NOT NULL DEFAULT ''")
+        addColumnIfMissing(db, "documents", "needs_review", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "documents", "last_attempt_at", "TEXT")
+        addColumnIfMissing(db, "documents", "is_duplicate", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "documents", "duplicate_of_path", "TEXT")
+        addColumnIfMissing(db, "documents", "is_missing", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "documents", "indexed_at", "TEXT")
+        addColumnIfMissing(db, "documents", "modified_at", "TEXT NOT NULL DEFAULT ''")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chapters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                parent_id INTEGER REFERENCES chapters(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                subchapter_title TEXT,
+                section_order INTEGER NOT NULL DEFAULT 0,
+                start_page INTEGER,
+                end_page INTEGER,
+                section_identifier TEXT NOT NULL
             );
             """.trimIndent(),
         )
@@ -143,41 +236,62 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                 extracted_text TEXT NOT NULL DEFAULT '',
                 ocr_text TEXT NOT NULL DEFAULT '',
                 extraction_status TEXT NOT NULL DEFAULT 'TEXT_OK',
-                ocr_status TEXT NOT NULL DEFAULT 'NONE' CHECK (
-                    ocr_status IN ('NONE', 'PENDING', 'PROCESSING', 'DONE', 'COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')
-                ),
+                ocr_status TEXT NOT NULL DEFAULT 'NONE',
+                is_ocr_candidate INTEGER NOT NULL DEFAULT 0,
                 error_message TEXT,
                 UNIQUE(document_id, page_number)
             );
             """.trimIndent(),
         )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS ocr_jobs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
-                page_number INTEGER NOT NULL,
-                status TEXT NOT NULL DEFAULT 'PENDING' CHECK (
-                    status IN ('PENDING', 'PROCESSING', 'DONE', 'COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')
-                ),
-                language TEXT NOT NULL DEFAULT 'ind+eng',
-                attempt_count INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-                error_message TEXT,
-                UNIQUE(page_id)
-            );
-            """.trimIndent(),
-        )
+        addColumnIfMissing(db, "pages", "is_ocr_candidate", "INTEGER NOT NULL DEFAULT 0")
+
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS content_chunks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
                 page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE,
-                page_number INTEGER,
-                source_type TEXT NOT NULL CHECK (source_type IN ('TEXT', 'OCR')),
-                chunk_text TEXT NOT NULL
+                chapter_id INTEGER REFERENCES chapters(id) ON DELETE CASCADE,
+                source_type TEXT NOT NULL DEFAULT 'TEXT' CHECK (source_type IN ('TEXT', 'OCR')),
+                chunk_text TEXT NOT NULL,
+                start_offset INTEGER NOT NULL DEFAULT 0,
+                end_offset INTEGER NOT NULL DEFAULT 0
+            );
+            """.trimIndent(),
+        )
+        addColumnIfMissing(db, "content_chunks", "chapter_id", "INTEGER")
+        addColumnIfMissing(db, "content_chunks", "start_offset", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(db, "content_chunks", "end_offset", "INTEGER NOT NULL DEFAULT 0")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS ocr_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+                language TEXT NOT NULL DEFAULT 'ind+eng',
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                error_message TEXT,
+                started_at TEXT,
+                completed_at TEXT,
+                updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                UNIQUE(document_id, page_id)
+            );
+            """.trimIndent(),
+        )
+        addColumnIfMissing(db, "ocr_jobs", "started_at", "TEXT")
+        addColumnIfMissing(db, "ocr_jobs", "completed_at", "TEXT")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS indexing_errors (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE,
+                error_type TEXT NOT NULL,
+                error_message TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             );
             """.trimIndent(),
         )
@@ -186,43 +300,123 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
             CREATE TABLE IF NOT EXISTS bookmarks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                page_number INTEGER NOT NULL DEFAULT 1,
+                page_number INTEGER,
+                chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+                section_identifier TEXT,
+                anchor_id TEXT,
+                cfi_locator TEXT,
+                excerpt TEXT,
                 label TEXT NOT NULL DEFAULT 'Penanda Halaman',
                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             );
             """.trimIndent(),
         )
+        addColumnIfMissing(db, "bookmarks", "chapter_id", "INTEGER")
+        addColumnIfMissing(db, "bookmarks", "section_identifier", "TEXT")
+        addColumnIfMissing(db, "bookmarks", "anchor_id", "TEXT")
+        addColumnIfMissing(db, "bookmarks", "cfi_locator", "TEXT")
+        addColumnIfMissing(db, "bookmarks", "excerpt", "TEXT")
+
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS notes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                page_number INTEGER NOT NULL DEFAULT 1,
+                page_number INTEGER,
+                chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+                section_identifier TEXT,
+                anchor_id TEXT,
+                cfi_locator TEXT,
+                quoted_text TEXT DEFAULT '',
                 note_text TEXT NOT NULL,
-                quoted_text TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                highlight_color TEXT DEFAULT 'amber',
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             );
             """.trimIndent(),
         )
+        addColumnIfMissing(db, "notes", "chapter_id", "INTEGER")
+        addColumnIfMissing(db, "notes", "section_identifier", "TEXT")
+        addColumnIfMissing(db, "notes", "anchor_id", "TEXT")
+        addColumnIfMissing(db, "notes", "cfi_locator", "TEXT")
+        addColumnIfMissing(db, "notes", "highlight_color", "TEXT DEFAULT 'amber'")
+        addColumnIfMissing(db, "notes", "updated_at", "TEXT DEFAULT ''")
+
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS reading_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 document_id INTEGER NOT NULL UNIQUE REFERENCES documents(id) ON DELETE CASCADE,
-                last_page INTEGER NOT NULL DEFAULT 1,
+                last_page INTEGER DEFAULT 1,
+                last_chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+                last_section_identifier TEXT,
+                last_anchor_id TEXT,
+                last_cfi_locator TEXT,
+                last_chapter_title TEXT,
+                last_excerpt TEXT,
+                scroll_position REAL NOT NULL DEFAULT 0.0,
                 progress_percent REAL NOT NULL DEFAULT 0.0,
-                last_read_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                last_opened_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             );
             """.trimIndent(),
         )
+        addColumnIfMissing(db, "reading_history", "last_chapter_id", "INTEGER")
+        addColumnIfMissing(db, "reading_history", "last_section_identifier", "TEXT")
+        addColumnIfMissing(db, "reading_history", "last_anchor_id", "TEXT")
+        addColumnIfMissing(db, "reading_history", "last_cfi_locator", "TEXT")
+        addColumnIfMissing(db, "reading_history", "last_chapter_title", "TEXT")
+        addColumnIfMissing(db, "reading_history", "last_excerpt", "TEXT")
+        addColumnIfMissing(db, "reading_history", "scroll_position", "REAL NOT NULL DEFAULT 0.0")
+        if (!hasColumn(db, "reading_history", "last_opened_at")) {
+            db.execSQL("ALTER TABLE reading_history ADD COLUMN last_opened_at TEXT NOT NULL DEFAULT ''")
+            if (hasColumn(db, "reading_history", "last_read_at")) {
+                db.execSQL("UPDATE reading_history SET last_opened_at = COALESCE(last_read_at, '')")
+            }
+        }
+
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
             );
             """.trimIndent(),
         )
+        addColumnIfMissing(db, "settings", "updated_at", "TEXT NOT NULL DEFAULT ''")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS search_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                query_text TEXT NOT NULL,
+                normalized_query TEXT NOT NULL UNIQUE,
+                result_count INTEGER NOT NULL DEFAULT 0,
+                search_count INTEGER NOT NULL DEFAULT 1,
+                last_searched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            """.trimIndent(),
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS android_document_files (
+                document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                local_cache_path TEXT,
+                saf_tree_uri TEXT,
+                saf_doc_uri TEXT,
+                link_status TEXT NOT NULL DEFAULT 'MISSING',
+                file_hash TEXT,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                verified_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            """.trimIndent(),
+        )
+
+        ensureFtsTablesAndTriggers(db)
+    }
+
+    fun ensureFtsTablesAndTriggers(db: SQLiteDatabase) {
         runCatching {
             db.execSQL(
                 """
@@ -234,12 +428,75 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                 );
                 """.trimIndent(),
             )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ai AFTER INSERT ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(rowid, chunk_text)
+                    VALUES (new.id, new.chunk_text);
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ad AFTER DELETE ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text)
+                    VALUES ('delete', old.id, old.chunk_text);
+                END;
+                """.trimIndent(),
+            )
+        }
+        runCatching {
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
+                    title,
+                    author,
+                    relative_path,
+                    content='documents',
+                    content_rowid='id',
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+                """.trimIndent(),
+            )
+        }
+    }
+
+    fun rebuildFtsIndexes(db: SQLiteDatabase) {
+        ensureFtsTablesAndTriggers(db)
+        runCatching {
+            db.execSQL("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES ('rebuild');")
+        }
+        runCatching {
+            db.execSQL("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES ('rebuild');")
+        }
+    }
+
+    private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
+        db.rawQuery("PRAGMA table_info($table)", null).use { cur ->
+            while (cur.moveToNext()) {
+                val name = cur.getString(1)
+                if (name.equals(column, ignoreCase = true)) return true
+            }
+        }
+        return false
+    }
+
+    private fun addColumnIfMissing(
+        db: SQLiteDatabase,
+        table: String,
+        column: String,
+        definition: String,
+    ) {
+        if (!hasColumn(db, table, column)) {
+            runCatching {
+                db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+            }
         }
     }
 
     /**
-     * Registers an imported PDF file and initializes 1..totalPages OCR checkpoint rows without
-     * overwriting existing completed OCR pages, bookmarks, notes, or reading history.
+     * Registers a PDF or EPUB file imported directly on Android without overwriting existing
+     * imported Windows OCR pages, bookmarks, notes, or reading history.
      */
     fun registerPdfDocument(
         title: String,
@@ -247,15 +504,24 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         relativePath: String,
         totalPages: Int,
         ocrLanguage: String = "ind+eng",
+        fileSize: Long = 0L,
+        fileHash: String = "",
+        localCachePath: String? = null,
+        safDocUri: String? = null,
+        safTreeUri: String? = null,
+        format: String = "PDF",
+        totalSections: Int = 0,
     ): Long {
-        val safeTotal = totalPages.coerceAtLeast(1)
+        val safeFormat = if (format.equals("EPUB", ignoreCase = true)) "EPUB" else "PDF"
+        val safeTotal = if (safeFormat == "PDF") totalPages.coerceAtLeast(1) else 0
+        val normalizedRel = relativePath.replace("\\", "/").trimStart('/')
         openWritableDatabase().use { db ->
             db.beginTransaction()
             try {
                 var docId: Long = -1L
                 db.rawQuery(
                     "SELECT id FROM documents WHERE relative_path = ?",
-                    arrayOf(relativePath),
+                    arrayOf(normalizedRel),
                 ).use { cur ->
                     if (cur.moveToFirst()) {
                         docId = cur.getLong(0)
@@ -266,52 +532,90 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                     val values = ContentValues().apply {
                         put("title", title)
                         put("author", "Dokumen Lokal Android")
-                        put("format", "PDF")
-                        put("file_name", fileName)
-                        put("relative_path", relativePath)
+                        put("format", safeFormat)
+                        put("relative_path", normalizedRel)
+                        put("file_hash", fileHash)
+                        put("file_size", fileSize)
                         put("total_pages", safeTotal)
+                        put("total_sections", totalSections)
                         put("pending_pages", safeTotal)
-                        put("indexing_status", "OCR_PENDING")
-                        put("ocr_status", "PENDING")
-                        put("indexing_message", "$safeTotal halaman siap untuk OCR offline.")
+                        put("indexing_status", if (safeFormat == "PDF") "OCR_PENDING" else "COMPLETED")
+                        put("job_status", if (safeFormat == "PDF") "QUEUED" else "COMPLETED")
+                        put("ocr_status", if (safeFormat == "PDF") "PENDING" else "NOT_NEEDED")
+                        put("is_missing", 0)
+                        put(
+                            "indexing_message",
+                            if (safeFormat == "PDF") {
+                                "$safeTotal halaman siap untuk OCR offline."
+                            } else {
+                                "EPUB lokal siap dibaca offline."
+                            },
+                        )
+                    }
+                    if (hasColumn(db, "documents", "file_name")) {
+                        values.put("file_name", fileName)
                     }
                     docId = db.insertOrThrow("documents", null, values)
                 } else {
                     db.execSQL(
-                        "UPDATE documents SET title = ?, total_pages = ? WHERE id = ?",
-                        arrayOf<Any>(title, safeTotal, docId),
+                        "UPDATE documents SET title = ?, total_pages = ?, file_size = ?, is_missing = 0 WHERE id = ?",
+                        arrayOf<Any>(title, safeTotal, fileSize, docId),
                     )
                 }
 
-                for (pageNum in 1..safeTotal) {
-                    db.execSQL(
-                        """
-                        INSERT OR IGNORE INTO pages (document_id, page_number, extraction_status, ocr_status)
-                        VALUES (?, ?, 'NO_TEXT', 'PENDING')
-                        """.trimIndent(),
-                        arrayOf<Any>(docId, pageNum),
-                    )
-                    var pageId = -1L
-                    db.rawQuery(
-                        "SELECT id FROM pages WHERE document_id = ? AND page_number = ?",
-                        arrayOf(docId.toString(), pageNum.toString()),
-                    ).use { pCur ->
-                        if (pCur.moveToFirst()) {
-                            pageId = pCur.getLong(0)
-                        }
-                    }
-                    if (pageId > 0L) {
+                upsertAndroidLinkTx(
+                    db = db,
+                    documentId = docId,
+                    localCachePath = localCachePath,
+                    safTreeUri = safTreeUri,
+                    safDocUri = safDocUri,
+                    linkStatus = if (!localCachePath.isNullOrBlank() || !safDocUri.isNullOrBlank()) "LINKED" else "MISSING",
+                    fileHash = fileHash,
+                    fileSize = fileSize,
+                )
+
+                if (safeFormat == "PDF") {
+                    val hasLegacyPageNumOnJobs = hasColumn(db, "ocr_jobs", "page_number")
+                    for (pageNum in 1..safeTotal) {
                         db.execSQL(
                             """
-                            INSERT OR IGNORE INTO ocr_jobs (document_id, page_id, page_number, status, language)
-                            VALUES (?, ?, ?, 'PENDING', ?)
+                            INSERT OR IGNORE INTO pages (document_id, page_number, extraction_status, ocr_status, is_ocr_candidate)
+                            VALUES (?, ?, 'NO_TEXT', 'PENDING', 1)
                             """.trimIndent(),
-                            arrayOf<Any>(docId, pageId, pageNum, ocrLanguage),
+                            arrayOf<Any>(docId, pageNum),
                         )
+                        var pageId = -1L
+                        db.rawQuery(
+                            "SELECT id FROM pages WHERE document_id = ? AND page_number = ?",
+                            arrayOf(docId.toString(), pageNum.toString()),
+                        ).use { pCur ->
+                            if (pCur.moveToFirst()) {
+                                pageId = pCur.getLong(0)
+                            }
+                        }
+                        if (pageId > 0L) {
+                            if (hasLegacyPageNumOnJobs) {
+                                db.execSQL(
+                                    """
+                                    INSERT OR IGNORE INTO ocr_jobs (document_id, page_id, page_number, status, language)
+                                    VALUES (?, ?, ?, 'PENDING', ?)
+                                    """.trimIndent(),
+                                    arrayOf<Any>(docId, pageId, pageNum, ocrLanguage),
+                                )
+                            } else {
+                                db.execSQL(
+                                    """
+                                    INSERT OR IGNORE INTO ocr_jobs (document_id, page_id, status, language)
+                                    VALUES (?, ?, 'PENDING', ?)
+                                    """.trimIndent(),
+                                    arrayOf<Any>(docId, pageId, ocrLanguage),
+                                )
+                            }
+                        }
                     }
+                    refreshDocumentCountersTx(db, docId)
                 }
 
-                refreshDocumentCountersTx(db, docId)
                 db.setTransactionSuccessful()
                 return docId
             } finally {
@@ -320,9 +624,64 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         }
     }
 
+    fun upsertAndroidLinkTx(
+        db: SQLiteDatabase,
+        documentId: Long,
+        localCachePath: String?,
+        safTreeUri: String?,
+        safDocUri: String?,
+        linkStatus: String,
+        fileHash: String,
+        fileSize: Long,
+    ) {
+        db.execSQL(
+            """
+            INSERT INTO android_document_files (document_id, local_cache_path, saf_tree_uri, saf_doc_uri, link_status, file_hash, file_size, verified_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            ON CONFLICT(document_id) DO UPDATE SET
+                local_cache_path = COALESCE(excluded.local_cache_path, android_document_files.local_cache_path),
+                saf_tree_uri = COALESCE(excluded.saf_tree_uri, android_document_files.saf_tree_uri),
+                saf_doc_uri = COALESCE(excluded.saf_doc_uri, android_document_files.saf_doc_uri),
+                link_status = excluded.link_status,
+                file_hash = CASE WHEN excluded.file_hash != '' THEN excluded.file_hash ELSE android_document_files.file_hash END,
+                file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE android_document_files.file_size END,
+                verified_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+            """.trimIndent(),
+            arrayOf<Any?>(documentId, localCachePath, safTreeUri, safDocUri, linkStatus, fileHash, fileSize),
+        )
+    }
+
+    fun resolveDocumentSourcePathOrUri(
+        documentId: Long,
+        fallbackResolver: (String) -> String,
+    ): String? {
+        openWritableDatabase().use { db ->
+            db.rawQuery(
+                """
+                SELECT a.saf_doc_uri, a.local_cache_path, d.relative_path
+                FROM documents d
+                LEFT JOIN android_document_files a ON a.document_id = d.id
+                WHERE d.id = ?
+                """.trimIndent(),
+                arrayOf(documentId.toString()),
+            ).use { cur ->
+                if (cur.moveToFirst()) {
+                    val safUri = cur.getString(0)
+                    if (!safUri.isNullOrBlank()) return safUri
+                    val localPath = cur.getString(1)
+                    if (!localPath.isNullOrBlank() && File(localPath).exists()) return localPath
+                    val relPath = cur.getString(2)
+                    val candidate = fallbackResolver(relPath)
+                    if (File(candidate).exists()) return candidate
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Startup crash recovery: converts interrupted PROCESSING rows back to PENDING while
-     * keeping all COMPLETED / DONE OCR pages and user collections completely untouched.
+     * keeping all COMPLETED / DONE OCR pages (including imported Windows OCR) untouched.
      */
     fun recoverInterruptedOcrJobs(): Int {
         openWritableDatabase().use { db ->
@@ -350,6 +709,11 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         }
     }
 
+    /**
+     * Returns only genuinely un-OCR'd PDF pages that have an accessible physical file on Android.
+     * Imported Windows OCR pages (`ocr_status IN ('DONE', 'COMPLETED')` or non-empty `ocr_text`)
+     * and extracted text pages (`TEXT_OK`) are strictly preserved and NEVER re-OCR'd.
+     */
     fun getPendingOcrTasks(
         pathResolver: (String) -> String,
         includeCancelled: Boolean = true,
@@ -363,25 +727,40 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT j.id, j.document_id, d.title, d.relative_path, j.page_id, j.page_number
+                SELECT j.id, j.document_id, d.title, d.relative_path, j.page_id, p.page_number,
+                       a.saf_doc_uri, a.local_cache_path
                 FROM ocr_jobs j
                 JOIN documents d ON d.id = j.document_id
                 JOIN pages p ON p.id = j.page_id
+                LEFT JOIN android_document_files a ON a.document_id = d.id
                 WHERE j.status IN $statusClause
-                  AND p.ocr_status NOT IN ('DONE', 'COMPLETED')
-                ORDER BY j.document_id ASC, j.page_number ASC
+                  AND d.format = 'PDF'
+                  AND COALESCE(d.is_missing, 0) = 0
+                  AND p.ocr_status NOT IN ('DONE', 'COMPLETED', 'NONE', 'SKIPPED')
+                  AND length(trim(COALESCE(p.ocr_text, ''))) = 0
+                  AND p.extraction_status != 'TEXT_OK'
+                ORDER BY j.document_id ASC, p.page_number ASC
                 """.trimIndent(),
                 null,
             ).use { cur ->
                 while (cur.moveToNext()) {
                     val rel = cur.getString(3)
+                    val safUri = cur.getString(6)
+                    val localPath = cur.getString(7)
+                    val source = when {
+                        !safUri.isNullOrBlank() -> safUri
+                        !localPath.isNullOrBlank() && File(localPath).exists() -> localPath
+                        else -> pathResolver(rel)
+                    }
+                    val sourceAvailable = source.startsWith("content://") || File(source).exists()
+                    if (!sourceAvailable) continue
                     tasks.add(
                         PendingOcrPageTask(
                             jobId = cur.getLong(0),
                             documentId = cur.getLong(1),
                             documentTitle = cur.getString(2),
                             relativePath = rel,
-                            sourceUriOrPath = pathResolver(rel),
+                            sourceUriOrPath = source,
                             pageId = cur.getLong(4),
                             pageNumber = cur.getInt(5),
                         ),
@@ -432,17 +811,15 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                     val values = ContentValues().apply {
                         put("document_id", task.documentId)
                         put("page_id", task.pageId)
-                        put("page_number", task.pageNumber)
                         put("source_type", "OCR")
                         put("chunk_text", cleaned)
+                        put("start_offset", 0)
+                        put("end_offset", cleaned.length)
                     }
-                    val rowId = db.insertOrThrow("content_chunks", null, values)
-                    runCatching {
-                        db.execSQL(
-                            "INSERT INTO content_chunks_fts(rowid, chunk_text) VALUES (?, ?)",
-                            arrayOf<Any>(rowId, cleaned),
-                        )
+                    if (hasColumn(db, "content_chunks", "page_number")) {
+                        values.put("page_number", task.pageNumber)
                     }
+                    db.insertOrThrow("content_chunks", null, values)
                 }
                 refreshDocumentCountersTx(db, task.documentId)
                 db.setTransactionSuccessful()
@@ -482,7 +859,7 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                 db.execSQL(
                     "UPDATE pages SET ocr_status = 'CANCELLED' WHERE ocr_status IN ('PENDING', 'PROCESSING')",
                 )
-                db.rawQuery("SELECT id FROM documents", null).use { cur ->
+                db.rawQuery("SELECT id FROM documents WHERE format = 'PDF'", null).use { cur ->
                     while (cur.moveToNext()) {
                         refreshDocumentCountersTx(db, cur.getLong(0))
                     }
@@ -502,6 +879,10 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                     SELECT COUNT(*) FROM pages
                     WHERE document_id = ? AND ocr_status IN ('DONE', 'COMPLETED')
                 ),
+                extracted_pages = (
+                    SELECT COUNT(*) FROM pages
+                    WHERE document_id = ? AND extraction_status = 'TEXT_OK'
+                ),
                 failed_ocr_pages = (
                     SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status = 'FAILED'
                 ),
@@ -509,8 +890,10 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                     SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status IN ('PENDING', 'PROCESSING', 'CANCELLED')
                 ),
                 indexing_status = CASE
+                    WHEN COALESCE(is_missing, 0) = 1 THEN 'MISSING'
                     WHEN (SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status IN ('PENDING', 'PROCESSING', 'CANCELLED')) > 0
-                        AND (SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status IN ('DONE', 'COMPLETED')) > 0 THEN 'PARTIAL'
+                        AND ((SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status IN ('DONE', 'COMPLETED')) > 0
+                             OR (SELECT COUNT(*) FROM pages WHERE document_id = ? AND extraction_status = 'TEXT_OK') > 0) THEN 'PARTIAL'
                     WHEN (SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status IN ('PENDING', 'PROCESSING', 'CANCELLED')) > 0 THEN 'OCR_PENDING'
                     WHEN (SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status = 'FAILED') > 0 THEN 'PARTIAL'
                     ELSE 'COMPLETED'
@@ -520,11 +903,15 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                         AND (SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status IN ('DONE', 'COMPLETED')) > 0 THEN 'PARTIAL'
                     WHEN (SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status IN ('PENDING', 'PROCESSING', 'CANCELLED')) > 0 THEN 'PENDING'
                     WHEN (SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status = 'FAILED') > 0 THEN 'PARTIAL'
-                    ELSE 'COMPLETED'
+                    WHEN (SELECT COUNT(*) FROM pages WHERE document_id = ? AND ocr_status IN ('DONE', 'COMPLETED')) > 0 THEN 'COMPLETED'
+                    ELSE ocr_status
                 END
-            WHERE id = ?
+            WHERE id = ? AND format = 'PDF'
             """.trimIndent(),
             arrayOf<Any>(
+                documentId,
+                documentId,
+                documentId,
                 documentId,
                 documentId,
                 documentId,
@@ -583,10 +970,16 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
     fun getDashboardSummary(): AndroidDashboardSummary {
         openWritableDatabase().use { db ->
             var totalDocs = 0
+            var totalPdf = 0
+            var totalEpub = 0
+            var totalFolders = 0
             var totalPages = 0
+            var extractedPages = 0
             var ocrPages = 0
             var pendingPages = 0
             var failedPages = 0
+            var missingDocs = 0
+            var linkedDocs = 0
             var bookmarks = 0
             var notes = 0
             var history = 0
@@ -594,21 +987,38 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
             db.rawQuery(
                 """
                 SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN format = 'PDF' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN format = 'EPUB' THEN 1 ELSE 0 END), 0),
                        COALESCE(SUM(total_pages), 0),
+                       COALESCE(SUM(extracted_pages), 0),
                        COALESCE(SUM(ocr_pages), 0),
                        COALESCE(SUM(pending_pages), 0),
-                       COALESCE(SUM(failed_ocr_pages), 0)
+                       COALESCE(SUM(failed_ocr_pages), 0),
+                       COALESCE(SUM(CASE WHEN COALESCE(is_missing, 0) = 1 THEN 1 ELSE 0 END), 0)
                 FROM documents
                 """.trimIndent(),
                 null,
             ).use { cur ->
                 if (cur.moveToFirst()) {
                     totalDocs = cur.getInt(0)
-                    totalPages = cur.getInt(1)
-                    ocrPages = cur.getInt(2)
-                    pendingPages = cur.getInt(3)
-                    failedPages = cur.getInt(4)
+                    totalPdf = cur.getInt(1)
+                    totalEpub = cur.getInt(2)
+                    totalPages = cur.getInt(3)
+                    extractedPages = cur.getInt(4)
+                    ocrPages = cur.getInt(5)
+                    pendingPages = cur.getInt(6)
+                    failedPages = cur.getInt(7)
+                    missingDocs = cur.getInt(8)
                 }
+            }
+            db.rawQuery("SELECT COUNT(*) FROM folders", null).use { cur ->
+                if (cur.moveToFirst()) totalFolders = cur.getInt(0)
+            }
+            db.rawQuery(
+                "SELECT COUNT(*) FROM android_document_files WHERE link_status IN ('LINKED', 'CACHED')",
+                null,
+            ).use { cur ->
+                if (cur.moveToFirst()) linkedDocs = cur.getInt(0)
             }
             db.rawQuery("SELECT COUNT(*) FROM bookmarks", null).use { cur ->
                 if (cur.moveToFirst()) bookmarks = cur.getInt(0)
@@ -622,10 +1032,16 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
 
             return AndroidDashboardSummary(
                 totalDocuments = totalDocs,
+                totalPdf = totalPdf,
+                totalEpub = totalEpub,
+                totalFolders = totalFolders,
                 totalPages = totalPages,
+                extractedTextPages = extractedPages,
                 completedOcrPages = ocrPages,
                 pendingOcrPages = pendingPages,
                 failedOcrPages = failedPages,
+                missingDocuments = missingDocs,
+                linkedDocuments = linkedDocs,
                 bookmarkCount = bookmarks,
                 noteCount = notes,
                 historyCount = history,
@@ -633,41 +1049,26 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         }
     }
 
-    fun listDocuments(onlyUnindexed: Boolean = false): List<AndroidDocumentItem> {
-        val list = mutableListOf<AndroidDocumentItem>()
-        val where = if (onlyUnindexed) {
-            "WHERE pending_pages > 0 OR failed_ocr_pages > 0 OR indexing_status != 'COMPLETED'"
-        } else {
-            ""
-        }
+    fun listFolders(): List<AndroidFolderItem> {
+        val list = mutableListOf<AndroidFolderItem>()
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT id, title, author, format, file_name, relative_path,
-                       total_pages, ocr_pages, failed_ocr_pages, pending_pages,
-                       indexing_status, ocr_status, indexing_message
-                FROM documents
-                $where
-                ORDER BY id DESC
+                SELECT f.id, f.parent_id, f.folder_name, f.relative_path,
+                       (SELECT COUNT(*) FROM documents d WHERE d.folder_id = f.id)
+                FROM folders f
+                ORDER BY f.relative_path ASC
                 """.trimIndent(),
                 null,
             ).use { cur ->
                 while (cur.moveToNext()) {
                     list.add(
-                        AndroidDocumentItem(
+                        AndroidFolderItem(
                             id = cur.getLong(0),
-                            title = cur.getString(1),
-                            author = cur.getString(2),
-                            format = cur.getString(3),
-                            fileName = cur.getString(4),
-                            relativePath = cur.getString(5),
-                            totalPages = cur.getInt(6),
-                            ocrPages = cur.getInt(7),
-                            failedOcrPages = cur.getInt(8),
-                            pendingPages = cur.getInt(9),
-                            indexingStatus = cur.getString(10),
-                            ocrStatus = cur.getString(11),
-                            indexingMessage = cur.getString(12),
+                            parentId = if (cur.isNull(1)) null else cur.getLong(1),
+                            folderName = cur.getString(2),
+                            relativePath = cur.getString(3),
+                            documentCount = cur.getInt(4),
                         ),
                     )
                 }
@@ -676,11 +1077,95 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         return list
     }
 
-    fun addBookmark(documentId: Long, pageNumber: Int, label: String): Long {
+    fun listDocuments(
+        onlyUnindexed: Boolean = false,
+        fallbackResolver: ((String) -> String)? = null,
+    ): List<AndroidDocumentItem> {
+        val list = mutableListOf<AndroidDocumentItem>()
+        val where = if (onlyUnindexed) {
+            "WHERE d.pending_pages > 0 OR d.failed_ocr_pages > 0 OR d.indexing_status NOT IN ('COMPLETED', 'TEXT_AVAILABLE')"
+        } else {
+            ""
+        }
+        openWritableDatabase().use { db ->
+            db.rawQuery(
+                """
+                SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format,
+                       d.relative_path, COALESCE(f.relative_path, '/'),
+                       d.file_size, COALESCE(d.file_hash, ''),
+                       d.total_pages, d.extracted_pages, d.ocr_pages,
+                       d.failed_ocr_pages, d.pending_pages, d.total_sections,
+                       d.indexing_status, d.ocr_status, COALESCE(d.indexing_message, ''),
+                       COALESCE(d.is_missing, 0),
+                       a.saf_doc_uri, a.local_cache_path, COALESCE(a.link_status, 'UNLINKED')
+                FROM documents d
+                LEFT JOIN folders f ON f.id = d.folder_id
+                LEFT JOIN android_document_files a ON a.document_id = d.id
+                $where
+                ORDER BY d.id DESC
+                """.trimIndent(),
+                null,
+            ).use { cur ->
+                while (cur.moveToNext()) {
+                    val relPath = cur.getString(4)
+                    val fileName = relPath.substringAfterLast('/').substringAfterLast('\\')
+                    val safUri = cur.getString(18)
+                    val localCache = cur.getString(19)
+                    val fallbackPath = fallbackResolver?.invoke(relPath)
+                    val resolved = when {
+                        !safUri.isNullOrBlank() -> safUri
+                        !localCache.isNullOrBlank() && File(localCache).exists() -> localCache
+                        !fallbackPath.isNullOrBlank() && File(fallbackPath).exists() -> fallbackPath
+                        else -> null
+                    }
+                    val missingFlag = cur.getInt(17) == 1 || resolved == null
+                    val linkStatus = if (resolved != null) {
+                        if (cur.getString(20) == "UNLINKED") "LINKED" else cur.getString(20)
+                    } else {
+                        "MISSING"
+                    }
+                    list.add(
+                        AndroidDocumentItem(
+                            id = cur.getLong(0),
+                            title = cur.getString(1),
+                            author = cur.getString(2),
+                            format = cur.getString(3),
+                            fileName = fileName,
+                            relativePath = relPath,
+                            folderPath = cur.getString(5),
+                            fileSize = cur.getLong(6),
+                            fileHash = cur.getString(7),
+                            totalPages = cur.getInt(8),
+                            extractedPages = cur.getInt(9),
+                            ocrPages = cur.getInt(10),
+                            failedOcrPages = cur.getInt(11),
+                            pendingPages = cur.getInt(12),
+                            totalSections = cur.getInt(13),
+                            indexingStatus = cur.getString(14),
+                            ocrStatus = cur.getString(15),
+                            indexingMessage = cur.getString(16),
+                            isMissing = missingFlag,
+                            resolvedSourcePathOrUri = resolved,
+                            linkStatus = linkStatus,
+                        ),
+                    )
+                }
+            }
+        }
+        return list
+    }
+
+    fun addBookmark(
+        documentId: Long,
+        pageNumber: Int,
+        label: String,
+        sectionIdentifier: String? = null,
+    ): Long {
         openWritableDatabase().use { db ->
             val values = ContentValues().apply {
                 put("document_id", documentId)
                 put("page_number", pageNumber.coerceAtLeast(1))
+                put("section_identifier", sectionIdentifier)
                 put("label", label.ifBlank { "Halaman $pageNumber" })
             }
             return db.insertOrThrow("bookmarks", null, values)
@@ -692,7 +1177,8 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT b.id, b.document_id, d.title, d.relative_path, b.page_number, b.label, b.created_at
+                SELECT b.id, b.document_id, d.title, d.format, d.relative_path,
+                       COALESCE(b.page_number, 1), b.section_identifier, b.label, b.created_at
                 FROM bookmarks b
                 JOIN documents d ON d.id = b.document_id
                 ORDER BY b.id DESC
@@ -705,10 +1191,12 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                             id = cur.getLong(0),
                             documentId = cur.getLong(1),
                             documentTitle = cur.getString(2),
-                            relativePath = cur.getString(3),
-                            pageNumber = cur.getInt(4),
-                            label = cur.getString(5),
-                            createdAt = cur.getString(6),
+                            format = cur.getString(3),
+                            relativePath = cur.getString(4),
+                            pageNumber = cur.getInt(5),
+                            sectionIdentifier = cur.getString(6),
+                            label = cur.getString(7),
+                            createdAt = cur.getString(8),
                         ),
                     )
                 }
@@ -723,11 +1211,18 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         }
     }
 
-    fun addNote(documentId: Long, pageNumber: Int, noteText: String, quotedText: String = ""): Long {
+    fun addNote(
+        documentId: Long,
+        pageNumber: Int,
+        noteText: String,
+        quotedText: String = "",
+        sectionIdentifier: String? = null,
+    ): Long {
         openWritableDatabase().use { db ->
             val values = ContentValues().apply {
                 put("document_id", documentId)
                 put("page_number", pageNumber.coerceAtLeast(1))
+                put("section_identifier", sectionIdentifier)
                 put("note_text", noteText.trim())
                 put("quoted_text", quotedText.trim())
             }
@@ -740,7 +1235,9 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT n.id, n.document_id, d.title, d.relative_path, n.page_number, n.note_text, n.quoted_text, n.created_at
+                SELECT n.id, n.document_id, d.title, d.format, d.relative_path,
+                       COALESCE(n.page_number, 1), n.section_identifier,
+                       n.note_text, COALESCE(n.quoted_text, ''), n.created_at
                 FROM notes n
                 JOIN documents d ON d.id = n.document_id
                 ORDER BY n.id DESC
@@ -753,11 +1250,13 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                             id = cur.getLong(0),
                             documentId = cur.getLong(1),
                             documentTitle = cur.getString(2),
-                            relativePath = cur.getString(3),
-                            pageNumber = cur.getInt(4),
-                            noteText = cur.getString(5),
-                            quotedText = cur.getString(6),
-                            createdAt = cur.getString(7),
+                            format = cur.getString(3),
+                            relativePath = cur.getString(4),
+                            pageNumber = cur.getInt(5),
+                            sectionIdentifier = cur.getString(6),
+                            noteText = cur.getString(7),
+                            quotedText = cur.getString(8),
+                            createdAt = cur.getString(9),
                         ),
                     )
                 }
@@ -772,22 +1271,54 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         }
     }
 
-    fun upsertReadingHistory(documentId: Long, lastPage: Int, totalPages: Int) {
+    fun upsertReadingHistory(
+        documentId: Long,
+        lastPage: Int,
+        totalPages: Int,
+        lastSectionIdentifier: String? = null,
+        lastChapterTitle: String? = null,
+    ) {
         val safeTotal = totalPages.coerceAtLeast(1)
         val safePage = lastPage.coerceIn(1, safeTotal)
         val pct = ((safePage.toDouble() / safeTotal.toDouble()) * 100.0).coerceIn(0.0, 100.0)
         openWritableDatabase().use { db ->
-            db.execSQL(
-                """
-                INSERT INTO reading_history (document_id, last_page, progress_percent, last_read_at)
-                VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-                ON CONFLICT(document_id) DO UPDATE SET
-                    last_page = excluded.last_page,
-                    progress_percent = excluded.progress_percent,
-                    last_read_at = excluded.last_read_at
-                """.trimIndent(),
-                arrayOf<Any>(documentId, safePage, pct),
-            )
+            val hasLastRead = hasColumn(db, "reading_history", "last_read_at")
+            if (hasLastRead) {
+                db.execSQL(
+                    """
+                    INSERT INTO reading_history (
+                        document_id, last_page, last_section_identifier, last_chapter_title,
+                        progress_percent, last_opened_at, last_read_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                    ON CONFLICT(document_id) DO UPDATE SET
+                        last_page = excluded.last_page,
+                        last_section_identifier = excluded.last_section_identifier,
+                        last_chapter_title = excluded.last_chapter_title,
+                        progress_percent = excluded.progress_percent,
+                        last_opened_at = excluded.last_opened_at,
+                        last_read_at = excluded.last_read_at
+                    """.trimIndent(),
+                    arrayOf<Any?>(documentId, safePage, lastSectionIdentifier, lastChapterTitle, pct),
+                )
+            } else {
+                db.execSQL(
+                    """
+                    INSERT INTO reading_history (
+                        document_id, last_page, last_section_identifier, last_chapter_title,
+                        progress_percent, last_opened_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                    ON CONFLICT(document_id) DO UPDATE SET
+                        last_page = excluded.last_page,
+                        last_section_identifier = excluded.last_section_identifier,
+                        last_chapter_title = excluded.last_chapter_title,
+                        progress_percent = excluded.progress_percent,
+                        last_opened_at = excluded.last_opened_at
+                    """.trimIndent(),
+                    arrayOf<Any?>(documentId, safePage, lastSectionIdentifier, lastChapterTitle, pct),
+                )
+            }
         }
     }
 
@@ -796,10 +1327,13 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT h.id, h.document_id, d.title, d.relative_path, h.last_page, d.total_pages, h.progress_percent, h.last_read_at
+                SELECT h.id, h.document_id, d.title, d.format, d.relative_path,
+                       COALESCE(h.last_page, 1), h.last_section_identifier, h.last_chapter_title,
+                       CASE WHEN d.format = 'EPUB' AND d.total_sections > 0 THEN d.total_sections ELSE d.total_pages END,
+                       h.progress_percent, h.last_opened_at
                 FROM reading_history h
                 JOIN documents d ON d.id = h.document_id
-                ORDER BY h.last_read_at DESC, h.id DESC
+                ORDER BY h.last_opened_at DESC, h.id DESC
                 """.trimIndent(),
                 null,
             ).use { cur ->
@@ -809,11 +1343,14 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                             id = cur.getLong(0),
                             documentId = cur.getLong(1),
                             documentTitle = cur.getString(2),
-                            relativePath = cur.getString(3),
-                            lastPage = cur.getInt(4),
-                            totalPages = cur.getInt(5),
-                            progressPercent = cur.getDouble(6),
-                            lastReadAt = cur.getString(7),
+                            format = cur.getString(3),
+                            relativePath = cur.getString(4),
+                            lastPage = cur.getInt(5),
+                            lastSectionIdentifier = cur.getString(6),
+                            lastChapterTitle = cur.getString(7),
+                            totalPages = cur.getInt(8),
+                            progressPercent = cur.getDouble(9),
+                            lastReadAt = cur.getString(10),
                         ),
                     )
                 }
@@ -834,63 +1371,105 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
     fun setSetting(key: String, value: String) {
         openWritableDatabase().use { db ->
             db.execSQL(
-                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                 arrayOf<Any>(key, value),
             )
         }
     }
 
-    fun searchLibrary(query: String, limit: Int = 30): List<AndroidSearchResult> {
+    fun searchLibrary(query: String, limit: Int = 40): List<AndroidSearchResult> {
         val cleaned = query.trim()
         if (cleaned.length < 2) return emptyList()
         val results = mutableListOf<AndroidSearchResult>()
         val seenKeys = mutableSetOf<String>()
         openWritableDatabase().use { db ->
             val likeArg = "%$cleaned%"
-            db.rawQuery(
-                """
-                SELECT d.id, d.title, d.file_name, d.author, d.format, d.relative_path,
-                       c.page_number, c.chunk_text, c.source_type
-                FROM content_chunks c
-                JOIN documents d ON d.id = c.document_id
-                WHERE c.chunk_text LIKE ?
-                ORDER BY CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END, c.page_number ASC
-                LIMIT ?
-                """.trimIndent(),
-                arrayOf(likeArg, limit.toString()),
-            ).use { cur ->
-                while (cur.moveToNext()) {
-                    val docId = cur.getLong(0)
-                    val pageNum = if (cur.isNull(6)) null else cur.getInt(6)
-                    val mType = cur.getString(8)
-                    val full = cur.getString(7) ?: ""
-                    val snippet = if (full.length > 180) full.take(180) + "..." else full
-                    val key = "$docId-${pageNum ?: 0}-$mType"
-                    if (seenKeys.add(key)) {
-                        results.add(
-                            AndroidSearchResult(
-                                documentId = docId,
-                                title = cur.getString(1),
-                                fileName = cur.getString(2),
-                                author = cur.getString(3),
-                                format = cur.getString(4),
-                                relativePath = cur.getString(5),
-                                pageNumber = pageNum,
-                                snippet = snippet,
-                                matchType = mType,
-                            ),
-                        )
+
+            // 1. Try FTS5 full-text search first (fast for imported Windows libraries)
+            val ftsTokens = cleaned
+                .split(Regex("\\s+"))
+                .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "") }
+                .filter { it.length >= 2 }
+            if (ftsTokens.isNotEmpty()) {
+                val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
+                runCatching {
+                    db.rawQuery(
+                        """
+                        SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
+                               p.page_number, ch.title, ch.section_identifier,
+                               c.chunk_text, c.source_type, COALESCE(d.is_missing, 0)
+                        FROM content_chunks_fts f
+                        JOIN content_chunks c ON c.id = f.rowid
+                        JOIN documents d ON d.id = c.document_id
+                        LEFT JOIN pages p ON p.id = c.page_id
+                        LEFT JOIN chapters ch ON ch.id = c.chapter_id
+                        WHERE content_chunks_fts MATCH ?
+                        ORDER BY rank, CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END
+                        LIMIT ?
+                        """.trimIndent(),
+                        arrayOf(ftsMatch, limit.toString()),
+                    ).use { cur ->
+                        while (cur.moveToNext()) {
+                            addSearchResultRow(cur, seenKeys, results)
+                        }
                     }
                 }
             }
 
-            // Metadata fallback (title / file name) so un-OCR'd or metadata-matched PDFs still surface cleanly
+            // 2. Substring LIKE fallback on content_chunks (catches punctuation/hyphen/partial matches)
             if (results.size < limit) {
                 db.rawQuery(
                     """
-                    SELECT id, title, file_name, author, format, relative_path, total_pages, ocr_pages
+                    SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
+                           p.page_number, ch.title, ch.section_identifier,
+                           c.chunk_text, c.source_type, COALESCE(d.is_missing, 0)
+                    FROM content_chunks c
+                    JOIN documents d ON d.id = c.document_id
+                    LEFT JOIN pages p ON p.id = c.page_id
+                    LEFT JOIN chapters ch ON ch.id = c.chapter_id
+                    WHERE c.chunk_text LIKE ?
+                    ORDER BY CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END, COALESCE(p.page_number, 1) ASC
+                    LIMIT ?
+                    """.trimIndent(),
+                    arrayOf(likeArg, (limit - results.size).toString()),
+                ).use { cur ->
+                    while (cur.moveToNext()) {
+                        addSearchResultRow(cur, seenKeys, results)
+                    }
+                }
+            }
+
+            // 3. Direct search on pages (extracted_text / ocr_text) for Windows DBs without chunk duplication
+            if (results.size < limit) {
+                db.rawQuery(
+                    """
+                    SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
+                           p.page_number, NULL, NULL,
+                           CASE WHEN length(trim(p.ocr_text)) > 0 THEN p.ocr_text ELSE p.extracted_text END,
+                           CASE WHEN length(trim(p.ocr_text)) > 0 THEN 'OCR' ELSE 'TEXT' END,
+                           COALESCE(d.is_missing, 0)
+                    FROM pages p
+                    JOIN documents d ON d.id = p.document_id
+                    WHERE p.ocr_text LIKE ? OR p.extracted_text LIKE ?
+                    ORDER BY p.page_number ASC
+                    LIMIT ?
+                    """.trimIndent(),
+                    arrayOf(likeArg, likeArg, (limit - results.size).toString()),
+                ).use { cur ->
+                    while (cur.moveToNext()) {
+                        addSearchResultRow(cur, seenKeys, results)
+                    }
+                }
+            }
+
+            // 4. Layer B Metadata fallback (title / author / relative path)
+            if (results.size < limit) {
+                db.rawQuery(
+                    """
+                    SELECT id, title, COALESCE(author, 'Tidak Diketahui'), format, relative_path,
+                           total_pages, ocr_pages, extracted_pages, COALESCE(is_missing, 0)
                     FROM documents
-                    WHERE title LIKE ? OR file_name LIKE ? OR author LIKE ?
+                    WHERE title LIKE ? OR relative_path LIKE ? OR COALESCE(author, '') LIKE ?
                     ORDER BY id DESC
                     LIMIT ?
                     """.trimIndent(),
@@ -898,21 +1477,27 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
                 ).use { cur ->
                     while (cur.moveToNext()) {
                         val docId = cur.getLong(0)
+                        val rel = cur.getString(4)
+                        val fileName = rel.substringAfterLast('/').substringAfterLast('\\')
                         val key = "$docId-1-METADATA"
                         if (seenKeys.add(key)) {
-                            val totalP = cur.getInt(6)
-                            val ocrP = cur.getInt(7)
+                            val totalP = cur.getInt(5)
+                            val ocrP = cur.getInt(6)
+                            val extP = cur.getInt(7)
                             results.add(
                                 AndroidSearchResult(
                                     documentId = docId,
                                     title = cur.getString(1),
-                                    fileName = cur.getString(2),
-                                    author = cur.getString(3),
-                                    format = cur.getString(4),
-                                    relativePath = cur.getString(5),
+                                    fileName = fileName,
+                                    author = cur.getString(2),
+                                    format = cur.getString(3),
+                                    relativePath = rel,
                                     pageNumber = 1,
-                                    snippet = "Kecocokan judul/berkas (${cur.getString(2)}) · $ocrP/$totalP halaman ter-OCR.",
+                                    chapterTitle = null,
+                                    sectionIdentifier = null,
+                                    snippet = "Kecocokan metadata ($fileName) · $extP teks + $ocrP OCR dari $totalP hal.",
                                     matchType = "METADATA",
+                                    isMissing = cur.getInt(8) == 1,
                                 ),
                             )
                         }
@@ -921,5 +1506,41 @@ class OcrCheckpointRepository(context: Context, dbFileName: String = "library.db
             }
         }
         return results
+    }
+
+    private fun addSearchResultRow(
+        cur: android.database.Cursor,
+        seenKeys: MutableSet<String>,
+        results: MutableList<AndroidSearchResult>,
+    ) {
+        val docId = cur.getLong(0)
+        val rel = cur.getString(4)
+        val fileName = rel.substringAfterLast('/').substringAfterLast('\\')
+        val pageNum = if (cur.isNull(5)) null else cur.getInt(5)
+        val chTitle = cur.getString(6)
+        val secId = cur.getString(7)
+        val full = cur.getString(8) ?: ""
+        val mType = cur.getString(9) ?: "TEXT"
+        val isMissing = cur.getInt(10) == 1
+        val snippet = if (full.length > 200) full.take(200) + "..." else full
+        val key = "$docId-${pageNum ?: 0}-${secId ?: ""}-$mType"
+        if (seenKeys.add(key)) {
+            results.add(
+                AndroidSearchResult(
+                    documentId = docId,
+                    title = cur.getString(1),
+                    fileName = fileName,
+                    author = cur.getString(2),
+                    format = cur.getString(3),
+                    relativePath = rel,
+                    pageNumber = pageNum,
+                    chapterTitle = chTitle,
+                    sectionIdentifier = secId,
+                    snippet = snippet,
+                    matchType = mType,
+                    isMissing = isMissing,
+                ),
+            )
+        }
     }
 }

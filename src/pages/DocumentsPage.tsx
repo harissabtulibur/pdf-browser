@@ -1,5 +1,13 @@
-import { BookOpen, ExternalLink, FileText, FolderOpen, LayoutGrid, List } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import {
+  BookOpen,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  MoreHorizontal,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { StatusText } from '../components/StatusText';
 import { formatBytes, formatDateId } from '../services/formatters';
 import { DocumentFormat, LibraryDocument, ReaderTarget } from '../types/library';
@@ -30,6 +38,14 @@ export function DocumentsPage({
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [filterText, setFilterText] = useState('');
   const [sortBy, setSortBy] = useState<'title' | 'date' | 'size'>('title');
+  const [openMenuDocId, setOpenMenuDocId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenuDocId) return;
+    const handleClick = () => setOpenMenuDocId(null);
+    window.addEventListener('click', handleClick);
+    return () => window.removeEventListener('click', handleClick);
+  }, [openMenuDocId]);
 
   const filtered = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -49,6 +65,77 @@ export function DocumentsPage({
         return a.title.localeCompare(b.title, 'id');
       });
   }, [documents, forcedFormat, filterText, sortBy]);
+
+  const hasSecondaryActions = Boolean(
+    onOpenWithDefaultReader || onOpenWithSystemPicker || onRevealInFolder,
+  );
+
+  const renderDocActionMenu = (doc: LibraryDocument) => {
+    if (!hasSecondaryActions) return null;
+    const isOpen = openMenuDocId === doc.id;
+    return (
+      <div
+        className="relative"
+        onClick={(e) => {
+          e.stopPropagation();
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setOpenMenuDocId(isOpen ? null : doc.id)}
+          title="Menu aksi lainnya"
+          aria-label={`Aksi lainnya untuk ${doc.title}`}
+          aria-expanded={isOpen}
+          className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+        {isOpen && (
+          <div className="absolute right-0 z-20 mt-1 w-52 rounded-lg border border-slate-200 bg-white p-1 text-left shadow-lg dark:border-slate-700 dark:bg-slate-900">
+            {onOpenWithDefaultReader && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenuDocId(null);
+                  void onOpenWithDefaultReader(doc);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ExternalLink className="h-3 w-3 shrink-0" />
+                <span>Buka dengan Reader OS</span>
+              </button>
+            )}
+            {onOpenWithSystemPicker && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenuDocId(null);
+                  void onOpenWithSystemPicker(doc);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ExternalLink className="h-3 w-3 shrink-0" />
+                <span>Open With... (Pilih App)</span>
+              </button>
+            )}
+            {onRevealInFolder && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenuDocId(null);
+                  void onRevealInFolder(doc);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <FolderOpen className="h-3 w-3 shrink-0" />
+                <span>Tampilkan di Explorer</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">
@@ -186,32 +273,7 @@ export function DocumentsPage({
                       >
                         Buka
                       </button>
-                      {onOpenWithSystemPicker && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void onOpenWithSystemPicker(doc);
-                          }}
-                          title="Pilih Aplikasi Pembaca (Open With... path file asli)"
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          <span>Open With</span>
-                        </button>
-                      )}
-                      {onRevealInFolder && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void onRevealInFolder(doc);
-                          }}
-                          title="Tampilkan lokasi berkas asli di Explorer"
-                          aria-label={`Tampilkan ${doc.fileName} di Explorer`}
-                          className="rounded-md border border-slate-200 p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                        >
-                          <FolderOpen className="h-3.5 w-3.5" />
-                        </button>
-                      )}
+                      {renderDocActionMenu(doc)}
                     </div>
                   </td>
                 </tr>
@@ -249,19 +311,6 @@ export function DocumentsPage({
                     : `${doc.totalSections} bagian`}
                 </span>
                 <div className="flex items-center gap-1.5">
-                  {onOpenWithDefaultReader && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void onOpenWithDefaultReader(doc);
-                      }}
-                      title="Buka path asli dengan Reader Bawaan Sistem (Adobe / OS)"
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      <span>Reader OS</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -275,6 +324,7 @@ export function DocumentsPage({
                   >
                     Baca Dokumen
                   </button>
+                  {renderDocActionMenu(doc)}
                 </div>
               </div>
             </article>

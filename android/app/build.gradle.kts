@@ -16,10 +16,33 @@ android {
         versionName = "1.7.0"
     }
 
+    val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+    val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
+    val keyAliasName = System.getenv("ANDROID_KEY_ALIAS")?.trim().orEmpty()
+    val keyPasswordValue = System.getenv("ANDROID_KEY_PASSWORD").orEmpty()
+    val hasReleaseSigning = keystorePath.isNotEmpty() &&
+        file(keystorePath).exists() &&
+        keystorePassword.isNotEmpty() &&
+        keyAliasName.isNotEmpty() &&
+        keyPasswordValue.isNotEmpty()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

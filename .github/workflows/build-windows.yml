@@ -238,8 +238,8 @@ jobs:
           }
           $rendererBundles = Get-ChildItem -Path "desktop/renderer/dist/assets" -Filter "*.js" -File -ErrorAction SilentlyContinue
           $rendererJs = ($rendererBundles | ForEach-Object { Get-Content -Path $_.FullName -Raw }) -join "`n"
-          if ($rendererJs -notmatch "Cari di sini" -or $rendererJs -notmatch "Buka PDF Asli") {
-            throw "Fitur Phase 7 ('Cari di sini' / 'Buka PDF Asli') tidak ditemukan pada bundle renderer Electron."
+          if ($rendererJs -notmatch "Cari di sini" -or $rendererJs -notmatch "Buka PDF Asli" -or $rendererJs -notmatch "uolbackup" -or $rendererJs -notmatch "Ikuti Sistem") {
+            throw "Fitur Phase 7 ('Cari di sini' / 'Buka PDF Asli' / '.uolbackup' / tema sistem) tidak ditemukan pada bundle renderer Electron."
           }
 
           $dlls = Get-ChildItem -Path "$unpackedOcr/dll" -Filter "*.dll" -ErrorAction SilentlyContinue

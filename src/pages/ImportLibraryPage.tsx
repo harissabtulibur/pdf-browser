@@ -306,12 +306,12 @@ export function ImportLibraryPage({
         {/* Source Picker */}
         <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            1. Pilih Paket Ekspor (Folder atau File ZIP)
+            1. Pilih Paket Ekspor (.uolbackup, ZIP, atau Folder)
           </h2>
           <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
             {isDesktopMode
-              ? 'Pilih folder UniversalOfflineLibrary_Export atau berkas .zip hasil ekspor dari perangkat lain. Sistem akan memvalidasi database, struktur folder, hash SHA-256, dan duplikat sebelum mengubah database aktif.'
-              : 'Di mode pratinjau browser, Anda dapat memeriksa berkas manifest.json atau mencoba simulasi validasi. Impor penuh folder/ZIP berjalan pada aplikasi desktop Windows.'}
+              ? 'Pilih berkas .uolbackup, arsip .zip, atau folder UniversalOfflineLibrary_Export dari perangkat lain. Sistem akan memvalidasi database, struktur folder, hash SHA-256, dan duplikat sebelum mengubah database aktif.'
+              : 'Di mode pratinjau browser, Anda dapat memeriksa berkas manifest.json atau mencoba simulasi validasi. Impor penuh berjalan pada aplikasi desktop Windows atau Android.'}
           </p>
 
           {isDesktopMode ? (
@@ -333,7 +333,7 @@ export function ImportLibraryPage({
                 className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800"
               >
                 <FileArchive className="h-4 w-4" />
-                <span>Pilih File ZIP Export</span>
+                <span>Pilih File .uolbackup / .zip</span>
               </button>
             </div>
           ) : (
@@ -450,7 +450,9 @@ export function ImportLibraryPage({
                 {validation.missingFiles.length} hilang · {validation.corruptFiles.length} rusak
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {validation.verifiedFiles} berkas lolos hash SHA-256
+                {validation.includesFiles === false
+                  ? `Paket tanpa file fisik (${validation.ocrPagesCount ?? 0} hal OCR)`
+                  : `${validation.verifiedFiles} berkas lolos hash SHA-256`}
               </div>
             </div>
 
@@ -465,12 +467,17 @@ export function ImportLibraryPage({
             </div>
 
             <div className="rounded-md border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950">
-              <div className="text-slate-500 dark:text-slate-400">Ukuran &amp; Skema</div>
+              <div className="text-slate-500 dark:text-slate-400">Cakupan &amp; Skema</div>
               <div className="mt-1 font-mono-data text-base font-semibold text-slate-900 dark:text-slate-100">
                 {formatBytes(validation.estimatedSizeBytes)}
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Paket v{validation.packageFormatVersion || '-'} · Skema v{validation.schemaVersion ?? '-'}
+                {validation.exportScope === 'db_only'
+                  ? 'DB Saja'
+                  : validation.exportScope === 'db_ocr_index'
+                    ? 'DB + OCR + Indeks'
+                    : 'Paket Lengkap'}{' '}
+                · Skema v{validation.schemaVersion ?? '-'}
               </div>
             </div>
           </div>

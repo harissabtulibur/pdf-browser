@@ -48,9 +48,14 @@ class ImportValidationReport:
     missing_files: list[str] = field(default_factory=list)
     hash_mismatches: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    source_type: str = "folder"  # folder | zip
+    source_type: str = "folder"  # folder | zip | uolbackup
     source_path: str = ""
     exported_at: str | None = None
+    export_scope: str = "full"  # full | db_ocr_index | db_only
+    includes_files: bool = True
+    includes_ocr_and_index: bool = True
+    ocr_pages_count: int = 0
+    text_pages_count: int = 0
     pdf_count: int = 0
     epub_count: int = 0
     corrupt_files: list[str] = field(default_factory=list)
@@ -139,6 +144,8 @@ def _inspect_sqlite_db(
         "fts5_compatible": False,
         "fts5_needs_rebuild": False,
         "doc_count": 0,
+        "ocr_pages_count": 0,
+        "text_pages_count": 0,
         "errors": [],
         "warnings": [],
     }
@@ -193,6 +200,14 @@ def _inspect_sqlite_db(
             return result
 
         result["doc_count"] = int(conn.execute("SELECT COUNT(*) AS c FROM documents").fetchone()["c"])
+        result["ocr_pages_count"] = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM pages WHERE ocr_status IN ('DONE', 'COMPLETED') OR TRIM(ocr_text) != ''"
+            ).fetchone()["c"]
+        )
+        result["text_pages_count"] = int(
+            conn.execute("SELECT COUNT(*) AS c FROM pages WHERE TRIM(extracted_text) != ''").fetchone()["c"]
+        )
         result["db_valid"] = True
 
         # Check FTS5 compatibility & sync
@@ -282,6 +297,8 @@ def _validate_zip_package(
     warnings: list[str] = []
     compat_notes: list[str] = []
 
+    source_type_label = "uolbackup" if zip_path.suffix.lower() == ".uolbackup" else "zip"
+
     if not zipfile.is_zipfile(zip_path):
         return ImportValidationReport(
             is_valid=False,
@@ -289,8 +306,8 @@ def _validate_zip_package(
             schema_version=None,
             total_manifest_files=0,
             verified_files=0,
-            errors=["Berkas yang dipilih bukan arsip ZIP yang valid."],
-            source_type="zip",
+            errors=["Berkas yang dipilih bukan arsip ZIP / .uolbackup yang valid."],
+            source_type=source_type_label,
             source_path=str(zip_path),
             estimated_size_bytes=zip_path.stat().st_size if zip_path.exists() else 0,
         )
@@ -306,16 +323,16 @@ def _validate_zip_package(
                 if not norm_name:
                     continue
                 if not _is_safe_relative_path(norm_name.rstrip("/")):
-                    errors.append(f"Path tidak aman di dalam ZIP (path traversal): {info.filename}")
+                    errors.append(f"Path tidak aman di dalam arsip (path traversal): {info.filename}")
                     continue
                 # Reject symlinks inside ZIP (POSIX mode in upper 16 bits of external_attr)
                 unix_mode = (info.external_attr >> 16) & 0o170000
                 if unix_mode == stat.S_IFLNK:
-                    errors.append(f"Symbolic link di dalam ZIP ditolak demi keamanan: {info.filename}")
+                    errors.append(f"Symbolic link di dalam arsip ditolak demi keamanan: {info.filename}")
                     continue
                 total_uncompressed += max(0, info.file_size)
                 if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES:
-                    errors.append("Ukuran total ekstraksi ZIP melebihi batas keamanan maksimum.")
+                    errors.append("Ukuran total ekstraksi arsip melebihi batas keamanan maksimum.")
                     break
                 entry_map[norm_name] = info
 
@@ -327,7 +344,7 @@ def _validate_zip_package(
                     total_manifest_files=0,
                     verified_files=0,
                     errors=errors,
-                    source_type="zip",
+                    source_type=source_type_label,
                     source_path=str(zip_path),
                     estimated_size_bytes=total_uncompressed,
                 )
@@ -336,6 +353,7 @@ def _validate_zip_package(
             db_entry_name = f"{prefix}library.db"
             info_entry_name = f"{prefix}library_info.json"
             manifest_entry_name = f"{prefix}manifest.json"
+            header_entry_name = f"{prefix}uolbackup_header.json"
             docs_prefix = f"{prefix}documents/"
 
             for req_name, label in (
@@ -344,14 +362,7 @@ def _validate_zip_package(
                 (manifest_entry_name, "manifest.json"),
             ):
                 if req_name not in entry_map:
-                    errors.append(f"Komponen paket tidak ditemukan di dalam ZIP: {label}")
-
-            has_docs_dir = any(
-                k == docs_prefix or k == docs_prefix.rstrip("/") or k.startswith(docs_prefix)
-                for k in entry_map
-            )
-            if not has_docs_dir:
-                errors.append("Komponen paket tidak ditemukan di dalam ZIP: documents/")
+                    errors.append(f"Komponen paket tidak ditemukan di dalam arsip: {label}")
 
             if errors:
                 return ImportValidationReport(
@@ -361,7 +372,7 @@ def _validate_zip_package(
                     total_manifest_files=0,
                     verified_files=0,
                     errors=errors,
-                    source_type="zip",
+                    source_type=source_type_label,
                     source_path=str(zip_path),
                     estimated_size_bytes=total_uncompressed,
                 )
@@ -369,6 +380,11 @@ def _validate_zip_package(
             try:
                 info_json = json.loads(zf.read(entry_map[info_entry_name]).decode("utf-8"))
                 manifest_json = json.loads(zf.read(entry_map[manifest_entry_name]).decode("utf-8"))
+                header_json = (
+                    json.loads(zf.read(entry_map[header_entry_name]).decode("utf-8"))
+                    if header_entry_name in entry_map
+                    else {}
+                )
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 return ImportValidationReport(
                     is_valid=False,
@@ -376,9 +392,51 @@ def _validate_zip_package(
                     schema_version=None,
                     total_manifest_files=0,
                     verified_files=0,
-                    errors=[f"Gagal membaca library_info.json / manifest.json: {exc}"],
-                    source_type="zip",
+                    errors=[f"Gagal membaca metadata JSON paket: {exc}"],
+                    source_type=source_type_label,
                     source_path=str(zip_path),
+                    estimated_size_bytes=total_uncompressed,
+                )
+
+            if header_json and str(header_json.get("magic") or "") != "UOLBACKUP":
+                errors.append("Header uolbackup_header.json tidak valid (magic mismatch).")
+
+            export_scope = str(
+                header_json.get("export_scope")
+                or info_json.get("export_scope")
+                or manifest_json.get("export_scope")
+                or "full"
+            ).lower()
+            includes_files = bool(
+                info_json.get("includes_files", header_json.get("includes_files", export_scope == "full"))
+            )
+            includes_ocr_and_index = bool(
+                info_json.get(
+                    "includes_ocr_and_index",
+                    header_json.get("includes_ocr_and_index", export_scope != "db_only"),
+                )
+            )
+
+            has_docs_dir = any(
+                k == docs_prefix or k == docs_prefix.rstrip("/") or k.startswith(docs_prefix)
+                for k in entry_map
+            )
+            if includes_files and not has_docs_dir:
+                errors.append("Komponen paket tidak ditemukan di dalam arsip: documents/")
+
+            if errors:
+                return ImportValidationReport(
+                    is_valid=False,
+                    package_format_version=None,
+                    schema_version=None,
+                    total_manifest_files=0,
+                    verified_files=0,
+                    errors=errors,
+                    source_type=source_type_label,
+                    source_path=str(zip_path),
+                    export_scope=export_scope,
+                    includes_files=includes_files,
+                    includes_ocr_and_index=includes_ocr_and_index,
                     estimated_size_bytes=total_uncompressed,
                 )
 
@@ -422,6 +480,10 @@ def _validate_zip_package(
                     errors.append(f"Path tidak aman terdeteksi (path traversal): {rel_path}")
                     continue
 
+                if not includes_files:
+                    verified += 1
+                    continue
+
                 zip_member_key = f"{docs_prefix}{rel_path}"
                 member_info = entry_map.get(zip_member_key)
                 if member_info is None:
@@ -444,6 +506,14 @@ def _validate_zip_package(
                 verified += 1
 
             dups, new_cnt = _check_duplicates_against_active(active_db, files_list)
+            if export_scope == "db_only":
+                compat_notes.append(
+                    "Paket Database & Metadata Saja: tidak menyertakan file PDF/EPUB maupun indeks teks/OCR."
+                )
+            elif export_scope == "db_ocr_index":
+                compat_notes.append(
+                    "Paket Database + Indeks + Hasil OCR: siap dicari tanpa menyertakan file PDF/EPUB fisik."
+                )
             if db_check["fts5_compatible"]:
                 compat_notes.append("SQLite FTS5 kompatibel dan siap digunakan langsung.")
             else:
@@ -452,6 +522,9 @@ def _validate_zip_package(
                 compat_notes.append(
                     f"Database skema v{db_check['schema_version']} akan dimigrasi aman ke v{CURRENT_SCHEMA_VERSION}."
                 )
+
+            ocr_pages_cnt = int(info_json.get("ocr_pages_count", db_check["ocr_pages_count"]) or 0)
+            text_pages_cnt = int(info_json.get("text_pages_count", db_check["text_pages_count"]) or 0)
 
             is_valid = len(errors) == 0 and len(missing) == 0 and len(mismatches) == 0
             return ImportValidationReport(
@@ -464,9 +537,14 @@ def _validate_zip_package(
                 hash_mismatches=mismatches,
                 corrupt_files=list(mismatches),
                 errors=errors,
-                source_type="zip",
+                source_type=source_type_label,
                 source_path=str(zip_path),
                 exported_at=str(exported_at) if exported_at else None,
+                export_scope=export_scope,
+                includes_files=includes_files,
+                includes_ocr_and_index=includes_ocr_and_index,
+                ocr_pages_count=ocr_pages_cnt,
+                text_pages_count=text_pages_cnt,
                 pdf_count=pdf_count,
                 epub_count=epub_count,
                 duplicate_count=len(dups),
@@ -486,8 +564,8 @@ def _validate_zip_package(
             schema_version=None,
             total_manifest_files=0,
             verified_files=0,
-            errors=[f"Arsip ZIP rusak atau tidak dapat dibaca: {exc}"],
-            source_type="zip",
+            errors=[f"Arsip ZIP / .uolbackup rusak atau tidak dapat dibaca: {exc}"],
+            source_type=source_type_label,
             source_path=str(zip_path),
             estimated_size_bytes=zip_path.stat().st_size if zip_path.exists() else 0,
         )
@@ -498,9 +576,9 @@ def validate_library_package(
     verify_hashes: bool = True,
     active_db: LibraryDatabase | None = None,
 ) -> ImportValidationReport:
-    """Validate either a folder export (or its parent) OR a ZIP export package completely."""
+    """Validate either a folder export (or its parent) OR a ZIP / .uolbackup package completely."""
     candidate = Path(package_dir)
-    if candidate.is_file() and candidate.suffix.lower() == ".zip":
+    if candidate.is_file() and candidate.suffix.lower() in (".zip", ".uolbackup"):
         return _validate_zip_package(candidate, verify_hashes=verify_hashes, active_db=active_db)
 
     if not candidate.exists():
@@ -523,13 +601,13 @@ def validate_library_package(
     db_file = root / "library.db"
     info_file = root / "library_info.json"
     manifest_file = root / "manifest.json"
+    header_file = root / "uolbackup_header.json"
     docs_dir = root / "documents"
 
     for required, label in (
         (db_file, "library.db"),
         (info_file, "library_info.json"),
         (manifest_file, "manifest.json"),
-        (docs_dir, "documents/"),
     ):
         if not required.exists():
             errors.append(f"Komponen paket tidak ditemukan: {label}")
@@ -549,6 +627,11 @@ def validate_library_package(
     try:
         info = json.loads(info_file.read_text(encoding="utf-8"))
         manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        header = (
+            json.loads(header_file.read_text(encoding="utf-8"))
+            if header_file.is_file()
+            else {}
+        )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return ImportValidationReport(
             is_valid=False,
@@ -560,6 +643,22 @@ def validate_library_package(
             source_type="folder",
             source_path=str(root),
         )
+
+    export_scope = str(
+        header.get("export_scope")
+        or info.get("export_scope")
+        or manifest.get("export_scope")
+        or "full"
+    ).lower()
+    includes_files = bool(
+        info.get("includes_files", header.get("includes_files", export_scope == "full"))
+    )
+    includes_ocr_and_index = bool(
+        info.get("includes_ocr_and_index", header.get("includes_ocr_and_index", export_scope != "db_only"))
+    )
+
+    if includes_files and not docs_dir.exists():
+        errors.append("Komponen paket tidak ditemukan: documents/")
 
     schema_ver = int(info.get("schema_version", 0) or 0)
     if schema_ver > CURRENT_SCHEMA_VERSION:
@@ -582,7 +681,7 @@ def validate_library_package(
     pdf_count = 0
     epub_count = 0
     total_size = db_file.stat().st_size if db_file.is_file() else 0
-    docs_root_resolved = docs_dir.resolve()
+    docs_root_resolved = docs_dir.resolve() if docs_dir.exists() else docs_dir
 
     for entry in files:
         rel_path = str(entry.get("relative_path", "")).replace("\\", "/")
@@ -594,6 +693,10 @@ def validate_library_package(
 
         if not _is_safe_relative_path(rel_path):
             errors.append(f"Path tidak aman terdeteksi (path traversal): {rel_path}")
+            continue
+
+        if not includes_files:
+            verified += 1
             continue
 
         raw_target = docs_dir / Path(rel_path)
@@ -617,6 +720,10 @@ def validate_library_package(
         verified += 1
 
     dups, new_cnt = _check_duplicates_against_active(active_db, files)
+    if export_scope == "db_only":
+        compat_notes.append("Paket Database & Metadata Saja: tidak menyertakan file PDF/EPUB maupun indeks teks/OCR.")
+    elif export_scope == "db_ocr_index":
+        compat_notes.append("Paket Database + Indeks + Hasil OCR: siap dicari tanpa file PDF/EPUB fisik.")
     if db_check["fts5_compatible"]:
         compat_notes.append("SQLite FTS5 kompatibel dan siap digunakan langsung.")
     else:
@@ -640,6 +747,11 @@ def validate_library_package(
         source_type="folder",
         source_path=str(root),
         exported_at=str(info.get("exported_at")) if info.get("exported_at") else None,
+        export_scope=export_scope,
+        includes_files=includes_files,
+        includes_ocr_and_index=includes_ocr_and_index,
+        ocr_pages_count=int(info.get("ocr_pages_count", db_check["ocr_pages_count"]) or 0),
+        text_pages_count=int(info.get("text_pages_count", db_check["text_pages_count"]) or 0),
         pdf_count=pdf_count,
         epub_count=epub_count,
         duplicate_count=len(dups),
@@ -660,17 +772,17 @@ def _stage_package_to_dir(
     *,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Path:
-    """Copy folder package or stream-extract ZIP package into isolated staging folder."""
+    """Copy folder package or stream-extract ZIP / .uolbackup package into isolated staging folder."""
     staged_pkg = staging_dir / "package"
     staged_pkg.mkdir(parents=True, exist_ok=True)
 
-    if package_path.is_file() and package_path.suffix.lower() == ".zip":
+    if package_path.is_file() and package_path.suffix.lower() in (".zip", ".uolbackup"):
         with zipfile.ZipFile(package_path, mode="r") as zf:
             names = [info.filename for info in zf.infolist()]
             prefix = _detect_zip_root_prefix(names)
             for info in zf.infolist():
                 if cancel_check and cancel_check():
-                    raise ImportCancelledError("Proses impor dibatalkan saat mengekstrak arsip ZIP.")
+                    raise ImportCancelledError("Proses impor dibatalkan saat mengekstrak arsip paket.")
                 norm_name = _normalize_zip_entry_name(info.filename)
                 if not norm_name or info.is_dir() or norm_name.endswith("/"):
                     continue
@@ -690,7 +802,7 @@ def _stage_package_to_dir(
         return staged_pkg
 
     src_root = _resolve_folder_package_root(package_path)
-    for rel_item in ("library.db", "library_info.json", "manifest.json"):
+    for rel_item in ("library.db", "library_info.json", "manifest.json", "uolbackup_header.json"):
         src_f = src_root / rel_item
         if src_f.is_file():
             shutil.copy2(src_f, staged_pkg / rel_item)
@@ -844,8 +956,12 @@ def _merge_staged_into_db_copy(
                 progress.renamed_conflicts += 1
 
             staged_src_file = staged_docs_dir / Path(rel_path)
-            if staged_src_file.is_file() and not bool(src_doc["is_missing"]):
+            doc_is_missing = 1 if bool(src_doc["is_missing"]) else 0
+            if staged_src_file.is_file() and not doc_is_missing:
                 _copy_doc_file_safe(staged_src_file, dest_file, created_files)
+                doc_is_missing = 0
+            elif not staged_src_file.is_file():
+                doc_is_missing = 0 if dest_file.is_file() else 1
 
             folder_rel = str(Path(final_rel_path).parent).replace("\\", "/")
             if folder_rel == ".":
@@ -887,7 +1003,7 @@ def _merge_staged_into_db_copy(
                     src_doc["indexing_message"],
                     src_doc["is_duplicate"],
                     src_doc["duplicate_of_path"],
-                    src_doc["is_missing"],
+                    doc_is_missing,
                     src_doc["indexed_at"],
                     src_doc["modified_at"],
                 ),
@@ -1306,10 +1422,15 @@ def execute_library_import(
                         rel = str(drow["relative_path"]).replace("\\", "/")
                         prog.current_file = rel
                         emit()
-                        if not bool(drow["is_missing"]):
-                            src_f = staged_docs_dir / Path(rel)
-                            if src_f.is_file():
-                                _copy_doc_file_safe(src_f, dest_docs_root / Path(rel), created_files)
+                        dest_doc = dest_docs_root / Path(rel)
+                        src_f = staged_docs_dir / Path(rel)
+                        if not bool(drow["is_missing"]) and src_f.is_file():
+                            _copy_doc_file_safe(src_f, dest_doc, created_files)
+                        elif not staged_report.includes_files and not dest_doc.is_file():
+                            s_conn.execute(
+                                "UPDATE documents SET is_missing = 1 WHERE id = ?",
+                                (int(drow["id"]),),
+                            )
                         prog.imported_documents += 1
                         prog.processed_files += 1
                         emit()

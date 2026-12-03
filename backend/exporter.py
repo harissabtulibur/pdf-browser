@@ -19,10 +19,11 @@ from typing import Any, Callable
 from database import CURRENT_SCHEMA_VERSION, LibraryDatabase
 from scanner import compute_sha256, is_safe_subpath
 
-PACKAGE_FORMAT_VERSION = "1.0.0"
-APP_VERSION = "1.0.0"
+PACKAGE_FORMAT_VERSION = "2.0.0"
+APP_VERSION = "1.7.0"
 CHUNK_SIZE = 256 * 1024  # 256 KB streaming chunks for low RAM usage
 ARCHIVE_ROOT_NAME = "UniversalOfflineLibrary_Export"
+VALID_EXPORT_SCOPES = ("full", "db_ocr_index", "db_only")
 
 
 class ExportCancelledError(RuntimeError):
@@ -34,6 +35,7 @@ class ExportProgress:
     state: str = "idle"  # idle | running | completed | cancelled | error
     phase: str = "idle"  # idle | preparing_db | copying | packaging_zip | finalizing | completed
     export_format: str = "folder"
+    export_scope: str = "full"
     folder_prefix: str = ""
     total_files: int = 0
     processed_files: int = 0
@@ -125,8 +127,10 @@ def _prepare_portable_snapshot_db(
     dest_db_path: Path,
     exported_doc_ids: list[int] | None,
     folder_prefix: str,
+    *,
+    export_scope: str = "full",
 ) -> dict[str, Any]:
-    """Create a standalone WAL-free portable library.db with optional folder pruning and FTS5 check."""
+    """Create a standalone WAL-free portable library.db with optional folder pruning, scope trimming, and FTS5 check."""
     source_db.backup_to(dest_db_path, journal_mode="DELETE")
 
     conn = sqlite3.connect(str(dest_db_path), timeout=30.0)
@@ -180,8 +184,13 @@ def _prepare_portable_snapshot_db(
             else:
                 conn.execute("DELETE FROM folders")
 
-            # Remove document-scoped reader_settings whose documents were pruned (ON DELETE CASCADE already helps)
             conn.execute("DELETE FROM reader_settings WHERE scope != 'global' AND document_id IS NULL")
+
+        # Scope 1 ("db_only"): keep database, document metadata, folders, chapters, bookmarks, notes, history, settings;
+        # strip heavy full-text chunks & raw OCR/extracted page text to minimize size while keeping indexing statuses.
+        if export_scope == "db_only":
+            conn.execute("DELETE FROM content_chunks;")
+            conn.execute("UPDATE pages SET extracted_text = '', ocr_text = '';")
 
         # Rebuild FTS5 indexes cleanly so snapshots are guaranteed in-sync & Android-ready
         conn.execute("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES('rebuild');")
@@ -196,6 +205,32 @@ def _prepare_portable_snapshot_db(
         schema_row = conn.execute("SELECT COALESCE(MAX(version), 0) AS ver FROM schema_version").fetchone()
         schema_ver = int(schema_row["ver"]) if schema_row else CURRENT_SCHEMA_VERSION
 
+        # Gather migration & verification stats for header/library_info/manifest
+        ocr_pages_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM pages WHERE ocr_status IN ('DONE', 'COMPLETED') OR TRIM(ocr_text) != ''"
+            ).fetchone()["c"]
+        )
+        text_pages_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM pages WHERE TRIM(extracted_text) != ''"
+            ).fetchone()["c"]
+        )
+        bookmark_count = int(conn.execute("SELECT COUNT(*) AS c FROM bookmarks").fetchone()["c"])
+        note_count = int(conn.execute("SELECT COUNT(*) AS c FROM notes").fetchone()["c"])
+        history_count = int(conn.execute("SELECT COUNT(*) AS c FROM reading_history").fetchone()["c"])
+        folder_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, parent_id, folder_name, relative_path FROM folders ORDER BY relative_path ASC"
+            ).fetchall()
+        ]
+        failed_doc_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM documents WHERE indexing_status IN ('FAILED', 'ERROR')"
+            ).fetchone()["c"]
+        )
+
         conn.commit()
         conn.execute("PRAGMA journal_mode = DELETE;")
         conn.execute("VACUUM;")
@@ -205,6 +240,14 @@ def _prepare_portable_snapshot_db(
             "schema_version": schema_ver,
             "content_fts_count": content_fts_count,
             "metadata_fts_count": meta_fts_count,
+            "ocr_pages_count": ocr_pages_count,
+            "text_pages_count": text_pages_count,
+            "bookmark_count": bookmark_count,
+            "note_count": note_count,
+            "history_count": history_count,
+            "folder_count": len(folder_rows),
+            "folders": folder_rows,
+            "failed_document_count": failed_doc_count,
         }
     finally:
         conn.close()
@@ -221,7 +264,8 @@ def _select_export_rows(
                 """
                 SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui') AS author,
                        d.format, d.relative_path, COALESCE(f.relative_path, '') AS folder_path,
-                       d.file_hash, d.file_size, d.indexing_status
+                       d.file_hash, d.file_size, d.indexing_status, d.ocr_status,
+                       d.total_pages, d.extracted_pages, d.ocr_pages
                 FROM documents d
                 LEFT JOIN folders f ON f.id = d.folder_id
                 WHERE d.is_missing = 0
@@ -239,7 +283,8 @@ def _select_export_rows(
                 """
                 SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui') AS author,
                        d.format, d.relative_path, COALESCE(f.relative_path, '') AS folder_path,
-                       d.file_hash, d.file_size, d.indexing_status
+                       d.file_hash, d.file_size, d.indexing_status, d.ocr_status,
+                       d.total_pages, d.extracted_pages, d.ocr_pages
                 FROM documents d
                 LEFT JOIN folders f ON f.id = d.folder_id
                 WHERE d.is_missing = 0
@@ -252,6 +297,7 @@ def _select_export_rows(
 def _build_metadata_documents(
     *,
     export_format: str,
+    export_scope: str,
     folder_prefix: str,
     schema_version: int,
     exported_at: str,
@@ -259,11 +305,31 @@ def _build_metadata_documents(
     missing_sources: list[str],
     db_sha256: str,
     db_size_bytes: int,
-    fts_counts: dict[str, int],
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    db_meta: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     pdf_count = sum(1 for item in manifest_entries if item["format"] == "PDF")
     epub_count = sum(1 for item in manifest_entries if item["format"] == "EPUB")
-    total_doc_bytes = sum(int(item["file_size"]) for item in manifest_entries)
+    includes_files = export_scope == "full"
+    includes_ocr_and_index = export_scope in ("full", "db_ocr_index")
+    total_doc_bytes = (
+        sum(int(item["file_size"]) for item in manifest_entries) if includes_files else 0
+    )
+
+    uolbackup_header = {
+        "magic": "UOLBACKUP",
+        "format_version": PACKAGE_FORMAT_VERSION,
+        "app_name": "UNIVERSAL OFFLINE LIBRARY",
+        "app_version": APP_VERSION,
+        "export_format": export_format,
+        "export_scope": export_scope,
+        "includes_files": includes_files,
+        "includes_ocr_and_index": includes_ocr_and_index,
+        "schema_version": schema_version,
+        "db_sha256": db_sha256,
+        "exported_at": exported_at,
+        "source_platform": "windows",
+        "android_compatible": True,
+    }
 
     library_info = {
         "app_name": "UNIVERSAL OFFLINE LIBRARY",
@@ -272,11 +338,21 @@ def _build_metadata_documents(
         "schema_version": schema_version,
         "exported_at": exported_at,
         "export_format": export_format,
+        "export_scope": export_scope,
+        "includes_files": includes_files,
+        "includes_ocr_and_index": includes_ocr_and_index,
         "folder_prefix": folder_prefix,
         "document_count": len(manifest_entries),
         "pdf_count": pdf_count,
         "epub_count": epub_count,
         "missing_source_count": len(missing_sources),
+        "ocr_pages_count": db_meta.get("ocr_pages_count", 0),
+        "text_pages_count": db_meta.get("text_pages_count", 0),
+        "bookmark_count": db_meta.get("bookmark_count", 0),
+        "note_count": db_meta.get("note_count", 0),
+        "history_count": db_meta.get("history_count", 0),
+        "folder_count": db_meta.get("folder_count", 0),
+        "failed_document_count": db_meta.get("failed_document_count", 0),
         "total_documents_bytes": total_doc_bytes,
         "database_size_bytes": db_size_bytes,
         "estimated_package_bytes": total_doc_bytes + db_size_bytes,
@@ -284,10 +360,10 @@ def _build_metadata_documents(
         "compatibility": {
             "min_schema_version": 1,
             "target_schema_version": CURRENT_SCHEMA_VERSION,
-            "fts5_included": True,
+            "fts5_included": includes_ocr_and_index,
             "fts5_tokenizer": "unicode61 remove_diacritics 2",
-            "fts5_content_rows": fts_counts.get("content_fts_count", 0),
-            "fts5_metadata_rows": fts_counts.get("metadata_fts_count", 0),
+            "fts5_content_rows": db_meta.get("content_fts_count", 0),
+            "fts5_metadata_rows": db_meta.get("metadata_fts_count", 0),
             "fts5_rebuild_supported": True,
             "android_compatible": True,
             "uses_relative_paths": True,
@@ -297,18 +373,54 @@ def _build_metadata_documents(
         "package_format_version": PACKAGE_FORMAT_VERSION,
         "schema_version": schema_version,
         "exported_at": exported_at,
+        "export_scope": export_scope,
+        "includes_files": includes_files,
+        "includes_ocr_and_index": includes_ocr_and_index,
         "folder_prefix": folder_prefix,
         "summary": {
             "total_documents": len(manifest_entries),
             "pdf_count": pdf_count,
             "epub_count": epub_count,
             "missing_source_count": len(missing_sources),
+            "ocr_pages_count": db_meta.get("ocr_pages_count", 0),
+            "text_pages_count": db_meta.get("text_pages_count", 0),
             "total_documents_bytes": total_doc_bytes,
         },
+        "folders": db_meta.get("folders", []),
         "files": manifest_entries,
         "missing_sources": missing_sources,
     }
-    return library_info, manifest
+    return uolbackup_header, library_info, manifest
+
+
+def _row_to_manifest_entry(
+    row: dict[str, Any],
+    *,
+    rel_posix: str,
+    file_hash: str,
+    file_size: int,
+    included_in_package: bool,
+) -> dict[str, Any]:
+    return {
+        "document_id": row["id"],
+        "title": row["title"],
+        "author": row["author"],
+        "format": row["format"],
+        "file_name": rel_posix.rsplit("/", 1)[-1] if "/" in rel_posix else rel_posix,
+        "relative_path": rel_posix,
+        "folder_path": _normalize_rel_posix(str(row["folder_path"] or "")),
+        "file_hash": file_hash,
+        "file_size": file_size,
+        "total_pages": int(row.get("total_pages") or 0),
+        "extracted_pages": int(row.get("extracted_pages") or 0),
+        "ocr_pages": int(row.get("ocr_pages") or 0),
+        "indexing_status": row["indexing_status"],
+        "ocr_status": row.get("ocr_status") or "NOT_NEEDED",
+        "included_in_package": included_in_package,
+        "status": "OK" if included_in_package else "METADATA_ONLY",
+        "fts5_indexed": row["indexing_status"]
+        in ("COMPLETED", "TEXT_AVAILABLE", "PARTIAL", "MIXED_CONTENT"),
+    }
 
 
 def export_library_package(
@@ -317,35 +429,45 @@ def export_library_package(
     export_target_dir: str | Path,
     *,
     export_format: str = "folder",
+    export_scope: str = "full",
     folder_prefix: str = "",
     zip_file_path: str | Path | None = None,
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[ExportProgress], None] | None = None,
 ) -> Path:
-    """Export library DB, metadata, user annotations, FTS5 indexes, and original files to folder or ZIP.
+    """Export library DB, metadata, user annotations, FTS5/OCR indexes, and optional original files.
 
     - export_format="folder": creates <export_target_dir>/UniversalOfflineLibrary_Export/
     - export_format="zip": creates <zip_file_path> or <export_target_dir>/UniversalOfflineLibrary_Export.zip
+    - export_format="uolbackup": creates <zip_file_path> or <export_target_dir>/UniversalOfflineLibrary_Backup.uolbackup
+    - export_scope="full" | "db_ocr_index" | "db_only"
     """
     fmt = export_format.lower().strip()
-    if fmt not in ("folder", "zip"):
+    if fmt not in ("folder", "zip", "uolbackup"):
         raise ValueError(f"Format ekspor tidak didukung: {export_format}")
 
+    scope = export_scope.lower().strip()
+    if scope not in VALID_EXPORT_SCOPES:
+        raise ValueError(f"Cakupan ekspor tidak didukung: {export_scope}")
+
+    includes_files = scope == "full"
     src_root_str = str(source_documents_root or "").strip()
     if not src_root_str:
         src_root_str = db.get_setting("active_library_root", "")
-    if not src_root_str:
-        raise ValueError("Folder koleksi dokumen sumber belum ditentukan.")
-    src_root = Path(src_root_str)
-    if not src_root.is_dir():
-        raise NotADirectoryError(f"Folder koleksi dokumen sumber tidak ditemukan: {src_root}")
+
+    src_root: Path | None = Path(src_root_str) if src_root_str else None
+    if includes_files:
+        if not src_root_str:
+            raise ValueError("Folder koleksi dokumen sumber belum ditentukan.")
+        if not src_root or not src_root.is_dir():
+            raise NotADirectoryError(f"Folder koleksi dokumen sumber tidak ditemukan: {src_root}")
 
     norm_prefix = _normalize_rel_posix(folder_prefix)
     started = time.monotonic()
     rows = _select_export_rows(db, norm_prefix)
 
-    # Pre-scan source files for accurate totals
-    valid_sources: list[tuple[dict[str, Any], Path, str, int]] = []
+    # Pre-scan source files (when includes_files=True) or use DB rows directly (db_only / db_ocr_index)
+    valid_sources: list[tuple[dict[str, Any], Path | None, str, int]] = []
     missing_sources: list[str] = []
     total_bytes = 0
     for row in rows:
@@ -353,18 +475,23 @@ def export_library_package(
         if not _is_safe_relative_posix(rel_posix):
             missing_sources.append(rel_posix or str(row["relative_path"]))
             continue
-        src_file = src_root / Path(rel_posix)
-        if not src_file.is_file() or not is_safe_subpath(src_root, src_file):
-            missing_sources.append(rel_posix)
-            continue
-        fsize = src_file.stat().st_size
-        total_bytes += fsize
-        valid_sources.append((row, src_file, rel_posix, fsize))
+        if includes_files and src_root is not None:
+            src_file = src_root / Path(rel_posix)
+            if not src_file.is_file() or not is_safe_subpath(src_root, src_file):
+                missing_sources.append(rel_posix)
+                continue
+            fsize = src_file.stat().st_size
+            total_bytes += fsize
+            valid_sources.append((row, src_file, rel_posix, fsize))
+        else:
+            fsize = int(row.get("file_size") or 0)
+            valid_sources.append((row, None, rel_posix, fsize))
 
     prog = ExportProgress(
         state="running",
         phase="preparing_db",
         export_format=fmt,
+        export_scope=scope,
         folder_prefix=norm_prefix,
         total_files=len(valid_sources),
         processed_files=0,
@@ -388,14 +515,19 @@ def export_library_package(
 
     emit()
 
-    # Check destination writability upfront
-    if fmt == "zip":
+    # Archive export path (.zip or .uolbackup)
+    if fmt in ("zip", "uolbackup"):
+        default_archive_name = (
+            "UniversalOfflineLibrary_Backup.uolbackup"
+            if fmt == "uolbackup"
+            else f"{ARCHIVE_ROOT_NAME}.zip"
+        )
         if zip_file_path is not None:
             final_zip_path = Path(zip_file_path)
             target_parent = final_zip_path.parent
         else:
             target_parent = Path(export_target_dir)
-            final_zip_path = target_parent / f"{ARCHIVE_ROOT_NAME}.zip"
+            final_zip_path = target_parent / default_archive_name
         target_parent.mkdir(parents=True, exist_ok=True)
         temp_zip_path = target_parent / f".{final_zip_path.name}.{uuid.uuid4().hex}.tmp"
         staging_dir = Path(tempfile.mkdtemp(prefix="uol_export_stage_"))
@@ -405,7 +537,13 @@ def export_library_package(
 
             staged_db = staging_dir / "library.db"
             exported_ids = [int(r["id"]) for r, *_ in valid_sources]
-            db_meta = _prepare_portable_snapshot_db(db, staged_db, exported_ids, norm_prefix)
+            db_meta = _prepare_portable_snapshot_db(
+                db,
+                staged_db,
+                exported_ids,
+                norm_prefix,
+                export_scope=scope,
+            )
             db_sha256 = compute_sha256(staged_db)
             db_size = staged_db.stat().st_size
 
@@ -420,48 +558,53 @@ def export_library_package(
                 compresslevel=6,
                 allowZip64=True,
             ) as zf:
-                # Create explicit directory markers for empty supporting directories
                 for sub_dir in ("documents", "images", "thumbnails"):
                     zf.writestr(f"{ARCHIVE_ROOT_NAME}/{sub_dir}/", b"")
 
                 zf.write(staged_db, arcname=f"{ARCHIVE_ROOT_NAME}/library.db")
 
-                for row, src_file, rel_posix, _fsize in valid_sources:
+                for row, src_file, rel_posix, fsize in valid_sources:
                     prog.current_file = rel_posix
                     emit()
 
-                    def on_bytes(delta: int) -> None:
-                        prog.bytes_written += delta
+                    if includes_files and src_file is not None:
+                        def on_bytes(delta: int) -> None:
+                            prog.bytes_written += delta
 
-                    actual_hash, actual_size = _write_file_to_zip_streaming(
-                        zf,
-                        src_file,
-                        f"{ARCHIVE_ROOT_NAME}/documents/{rel_posix}",
-                        cancel_check=cancel_check,
-                        on_bytes=on_bytes,
-                    )
+                        actual_hash, actual_size = _write_file_to_zip_streaming(
+                            zf,
+                            src_file,
+                            f"{ARCHIVE_ROOT_NAME}/documents/{rel_posix}",
+                            cancel_check=cancel_check,
+                            on_bytes=on_bytes,
+                        )
+                        manifest_entries.append(
+                            _row_to_manifest_entry(
+                                row,
+                                rel_posix=rel_posix,
+                                file_hash=actual_hash,
+                                file_size=actual_size,
+                                included_in_package=True,
+                            )
+                        )
+                    else:
+                        manifest_entries.append(
+                            _row_to_manifest_entry(
+                                row,
+                                rel_posix=rel_posix,
+                                file_hash=str(row.get("file_hash") or ""),
+                                file_size=fsize,
+                                included_in_package=False,
+                            )
+                        )
+
                     prog.processed_files += 1
-                    manifest_entries.append(
-                        {
-                            "document_id": row["id"],
-                            "title": row["title"],
-                            "author": row["author"],
-                            "format": row["format"],
-                            "relative_path": rel_posix,
-                            "folder_path": _normalize_rel_posix(str(row["folder_path"] or "")),
-                            "file_hash": actual_hash,
-                            "file_size": actual_size,
-                            "indexing_status": row["indexing_status"],
-                            "status": "OK",
-                            "fts5_indexed": row["indexing_status"]
-                            in ("COMPLETED", "TEXT_AVAILABLE", "PARTIAL", "MIXED_CONTENT"),
-                        }
-                    )
                     emit()
 
                 exported_at = datetime.now(timezone.utc).isoformat()
-                library_info, manifest = _build_metadata_documents(
-                    export_format="zip",
+                header_doc, library_info, manifest = _build_metadata_documents(
+                    export_format=fmt,
+                    export_scope=scope,
                     folder_prefix=norm_prefix,
                     schema_version=db_meta["schema_version"],
                     exported_at=exported_at,
@@ -469,7 +612,11 @@ def export_library_package(
                     missing_sources=missing_sources,
                     db_sha256=db_sha256,
                     db_size_bytes=db_size,
-                    fts_counts=db_meta,
+                    db_meta=db_meta,
+                )
+                zf.writestr(
+                    f"{ARCHIVE_ROOT_NAME}/uolbackup_header.json",
+                    json.dumps(header_doc, indent=2, ensure_ascii=False),
                 )
                 zf.writestr(
                     f"{ARCHIVE_ROOT_NAME}/library_info.json",
@@ -526,7 +673,13 @@ def export_library_package(
 
         staged_db = staging_package_dir / "library.db"
         exported_ids = [int(r["id"]) for r, *_ in valid_sources]
-        db_meta = _prepare_portable_snapshot_db(db, staged_db, exported_ids, norm_prefix)
+        db_meta = _prepare_portable_snapshot_db(
+            db,
+            staged_db,
+            exported_ids,
+            norm_prefix,
+            export_scope=scope,
+        )
         db_sha256 = compute_sha256(staged_db)
         db_size = staged_db.stat().st_size
 
@@ -535,43 +688,49 @@ def export_library_package(
 
         manifest_entries = []
         docs_dir = staging_package_dir / "documents"
-        for row, src_file, rel_posix, _fsize in valid_sources:
+        for row, src_file, rel_posix, fsize in valid_sources:
             prog.current_file = rel_posix
             emit()
 
-            dest_file = docs_dir / Path(rel_posix)
+            if includes_files and src_file is not None:
+                dest_file = docs_dir / Path(rel_posix)
 
-            def on_bytes(delta: int) -> None:
-                prog.bytes_written += delta
+                def on_bytes(delta: int) -> None:
+                    prog.bytes_written += delta
 
-            actual_hash, actual_size = _copy_file_streaming_with_hash(
-                src_file,
-                dest_file,
-                cancel_check=cancel_check,
-                on_bytes=on_bytes,
-            )
+                actual_hash, actual_size = _copy_file_streaming_with_hash(
+                    src_file,
+                    dest_file,
+                    cancel_check=cancel_check,
+                    on_bytes=on_bytes,
+                )
+                manifest_entries.append(
+                    _row_to_manifest_entry(
+                        row,
+                        rel_posix=rel_posix,
+                        file_hash=actual_hash,
+                        file_size=actual_size,
+                        included_in_package=True,
+                    )
+                )
+            else:
+                manifest_entries.append(
+                    _row_to_manifest_entry(
+                        row,
+                        rel_posix=rel_posix,
+                        file_hash=str(row.get("file_hash") or ""),
+                        file_size=fsize,
+                        included_in_package=False,
+                    )
+                )
+
             prog.processed_files += 1
-            manifest_entries.append(
-                {
-                    "document_id": row["id"],
-                    "title": row["title"],
-                    "author": row["author"],
-                    "format": row["format"],
-                    "relative_path": rel_posix,
-                    "folder_path": _normalize_rel_posix(str(row["folder_path"] or "")),
-                    "file_hash": actual_hash,
-                    "file_size": actual_size,
-                    "indexing_status": row["indexing_status"],
-                    "status": "OK",
-                    "fts5_indexed": row["indexing_status"]
-                    in ("COMPLETED", "TEXT_AVAILABLE", "PARTIAL", "MIXED_CONTENT"),
-                }
-            )
             emit()
 
         exported_at = datetime.now(timezone.utc).isoformat()
-        library_info, manifest = _build_metadata_documents(
+        header_doc, library_info, manifest = _build_metadata_documents(
             export_format="folder",
+            export_scope=scope,
             folder_prefix=norm_prefix,
             schema_version=db_meta["schema_version"],
             exported_at=exported_at,
@@ -579,7 +738,10 @@ def export_library_package(
             missing_sources=missing_sources,
             db_sha256=db_sha256,
             db_size_bytes=db_size,
-            fts_counts=db_meta,
+            db_meta=db_meta,
+        )
+        (staging_package_dir / "uolbackup_header.json").write_text(
+            json.dumps(header_doc, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         (staging_package_dir / "library_info.json").write_text(
             json.dumps(library_info, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -651,6 +813,7 @@ class LibraryExporter:
         export_target_dir: str | Path,
         *,
         export_format: str = "folder",
+        export_scope: str = "full",
         folder_prefix: str = "",
         zip_file_path: str | Path | None = None,
     ) -> ExportProgress:
@@ -662,6 +825,7 @@ class LibraryExporter:
                 state="running",
                 phase="preparing_db",
                 export_format=export_format,
+                export_scope=export_scope,
                 folder_prefix=_normalize_rel_posix(folder_prefix),
             )
 
@@ -680,6 +844,7 @@ class LibraryExporter:
                     source_documents_root,
                     export_target_dir,
                     export_format=export_format,
+                    export_scope=export_scope,
                     folder_prefix=folder_prefix,
                     zip_file_path=zip_file_path,
                     cancel_check=is_cancelled,

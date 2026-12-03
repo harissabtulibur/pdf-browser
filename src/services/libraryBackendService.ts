@@ -7,6 +7,7 @@ import {
   EpubMetadataResponse,
   ExportFormat,
   ExportProgressSnapshot,
+  ExportScope,
   ExternalPdfOpenResult,
   FolderNode,
   ImportMode,
@@ -361,16 +362,16 @@ export const libraryBackendService = {
     return selectDesktopFolder(title);
   },
 
-  selectExportZipPath: async (): Promise<string | null> => {
+  selectExportZipPath: async (exportFormat?: ExportFormat): Promise<string | null> => {
     if (!isElectronDesktop()) {
-      throw new Error('Dialog simpan ZIP hanya tersedia pada aplikasi desktop Electron.');
+      throw new Error('Dialog simpan paket ekspor hanya tersedia pada aplikasi desktop Electron.');
     }
-    return selectDesktopExportZipPath();
+    return selectDesktopExportZipPath(exportFormat);
   },
 
   selectImportZipFile: async (): Promise<string | null> => {
     if (!isElectronDesktop()) {
-      throw new Error('Dialog pemilih file ZIP hanya tersedia pada aplikasi desktop Electron.');
+      throw new Error('Dialog pemilih file paket hanya tersedia pada aplikasi desktop Electron.');
     }
     return selectDesktopImportZipFile();
   },
@@ -580,6 +581,7 @@ export const libraryBackendService = {
 
   startExportAsync: async (options: {
     exportFormat: ExportFormat;
+    exportScope?: ExportScope;
     exportTargetDir?: string;
     zipFilePath?: string;
     folderPrefix?: string;
@@ -589,6 +591,7 @@ export const libraryBackendService = {
       state: ExportProgressSnapshot['state'];
       phase: ExportProgressSnapshot['phase'];
       export_format: ExportFormat;
+      export_scope?: ExportScope;
       folder_prefix: string;
       total_files: number;
       processed_files: number;
@@ -604,6 +607,7 @@ export const libraryBackendService = {
       error: string | null;
     }>('start_export_async', {
       export_format: options.exportFormat,
+      export_scope: options.exportScope ?? 'full',
       ...(options.exportTargetDir ? { export_target_dir: options.exportTargetDir } : {}),
       ...(options.zipFilePath ? { zip_file_path: options.zipFilePath } : {}),
       ...(options.folderPrefix ? { folder_prefix: options.folderPrefix } : {}),
@@ -615,6 +619,7 @@ export const libraryBackendService = {
       state: raw.state,
       phase: raw.phase,
       exportFormat: raw.export_format,
+      exportScope: raw.export_scope ?? 'full',
       folderPrefix: raw.folder_prefix ?? '',
       totalFiles: raw.total_files ?? 0,
       processedFiles: raw.processed_files ?? 0,
@@ -636,6 +641,7 @@ export const libraryBackendService = {
       state: ExportProgressSnapshot['state'];
       phase: ExportProgressSnapshot['phase'];
       export_format: ExportFormat;
+      export_scope?: ExportScope;
       folder_prefix: string;
       total_files: number;
       processed_files: number;
@@ -654,6 +660,7 @@ export const libraryBackendService = {
       state: raw.state,
       phase: raw.phase,
       exportFormat: raw.export_format,
+      exportScope: raw.export_scope ?? 'full',
       folderPrefix: raw.folder_prefix ?? '',
       totalFiles: raw.total_files ?? 0,
       processedFiles: raw.processed_files ?? 0,
@@ -675,6 +682,7 @@ export const libraryBackendService = {
       state: ExportProgressSnapshot['state'];
       phase: ExportProgressSnapshot['phase'];
       export_format: ExportFormat;
+      export_scope?: ExportScope;
       folder_prefix: string;
       total_files: number;
       processed_files: number;
@@ -693,6 +701,7 @@ export const libraryBackendService = {
       state: raw.state,
       phase: raw.phase,
       exportFormat: raw.export_format,
+      exportScope: raw.export_scope ?? 'full',
       folderPrefix: raw.folder_prefix ?? '',
       totalFiles: raw.total_files ?? 0,
       processedFiles: raw.processed_files ?? 0,
@@ -722,9 +731,14 @@ export const libraryBackendService = {
       missing_files: string[];
       hash_mismatches: string[];
       errors: string[];
-      source_type?: 'folder' | 'zip';
+      source_type?: 'folder' | 'zip' | 'uolbackup';
       source_path?: string;
       exported_at?: string | null;
+      export_scope?: ExportScope;
+      includes_files?: boolean;
+      includes_ocr_and_index?: boolean;
+      ocr_pages_count?: number;
+      text_pages_count?: number;
       pdf_count?: number;
       epub_count?: number;
       corrupt_files?: string[];
@@ -745,6 +759,11 @@ export const libraryBackendService = {
       packageFormatVersion: raw.package_format_version,
       schemaVersion: raw.schema_version,
       exportedAt: raw.exported_at ?? null,
+      exportScope: raw.export_scope ?? 'full',
+      includesFiles: raw.includes_files ?? true,
+      includesOcrAndIndex: raw.includes_ocr_and_index ?? true,
+      ocrPagesCount: raw.ocr_pages_count ?? 0,
+      textPagesCount: raw.text_pages_count ?? 0,
       totalManifestFiles: raw.total_manifest_files ?? 0,
       pdfCount: raw.pdf_count ?? 0,
       epubCount: raw.epub_count ?? 0,

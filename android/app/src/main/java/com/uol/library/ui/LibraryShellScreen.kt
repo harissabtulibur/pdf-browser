@@ -2,15 +2,18 @@ package com.uol.library.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -19,6 +22,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -26,7 +32,10 @@ import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -34,6 +43,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -45,10 +56,13 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,13 +78,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.uol.library.data.AndroidBookmarkItem
 import com.uol.library.data.AndroidDashboardSummary
 import com.uol.library.data.AndroidDocumentItem
+import com.uol.library.data.AndroidFolderItem
 import com.uol.library.data.AndroidNoteItem
 import com.uol.library.data.AndroidReadingHistoryItem
 import com.uol.library.data.AndroidSearchResult
+import com.uol.library.data.SafRelinkReport
+import com.uol.library.data.UolBackupImportReport
+import com.uol.library.data.UolBackupInspection
+import com.uol.library.data.UolImportMode
 import com.uol.library.ocr.AndroidOcrCapabilities
 import com.uol.library.ocr.AndroidOcrProgress
 import com.uol.library.ocr.AndroidOcrRunState
@@ -79,12 +99,13 @@ import kotlinx.coroutines.launch
 
 enum class AndroidNavSection(val label: String, val icon: ImageVector) {
     DASHBOARD("Dashboard", Icons.Default.Home),
-    DOCUMENTS("Dokumen & Impor", Icons.Default.Description),
+    DOCUMENTS("Semua Dokumen", Icons.Default.Description),
     SEARCH("Pencarian", Icons.Default.Search),
     UNINDEXED("Belum Terindeks / OCR", Icons.Default.FindInPage),
     BOOKMARKS("Bookmark", Icons.Default.Bookmark),
     NOTES("Catatan", Icons.Default.Edit),
     HISTORY("Riwayat Membaca", Icons.Default.History),
+    IMPORT_BACKUP("Impor dari Windows", Icons.Default.CloudDownload),
     SETTINGS("Pengaturan", Icons.Default.Settings),
 }
 
@@ -96,6 +117,7 @@ fun LibraryShellScreen(
     summary: AndroidDashboardSummary,
     documents: List<AndroidDocumentItem>,
     unindexedDocuments: List<AndroidDocumentItem>,
+    folders: List<AndroidFolderItem>,
     bookmarks: List<AndroidBookmarkItem>,
     notes: List<AndroidNoteItem>,
     readingHistory: List<AndroidReadingHistoryItem>,
@@ -107,14 +129,28 @@ fun LibraryShellScreen(
     ocrProgress: AndroidOcrProgress,
     ocrLanguage: String,
     onOcrLanguageChange: (String) -> Unit,
+    appThemeMode: String,
+    onAppThemeModeChange: (String) -> Unit,
+    syncReaderTheme: Boolean,
+    onSyncReaderThemeChange: (Boolean) -> Unit,
+    safTreeUriString: String?,
+    backupInspection: UolBackupInspection?,
+    isInspectingBackup: Boolean,
+    isImportingBackup: Boolean,
+    importReport: UolBackupImportReport?,
+    relinkReport: SafRelinkReport?,
+    onPickBackupFile: () -> Unit,
+    onPickSafTreeFolder: () -> Unit,
+    onExecuteBackupImport: (UolImportMode) -> Unit,
+    onRelinkFolder: () -> Unit,
     statusMessage: String?,
     onDismissStatusMessage: () -> Unit,
     externalNotice: AndroidExternalPdfOpenResult?,
     externalNoticeDocumentId: Long?,
     onDismissExternalNotice: () -> Unit,
     onImportPdfClick: () -> Unit,
-    onOpenInternalReader: (documentId: Long, pageNumber: Int) -> Unit,
-    onOpenExternalPdf: (documentId: Long, relativePath: String, pageNumber: Int) -> Unit,
+    onOpenInternalReader: (documentId: Long, pageNumber: Int, sectionIdentifier: String?) -> Unit,
+    onOpenExternalPdf: (documentId: Long, sourcePathOrUri: String, pageNumber: Int) -> Unit,
     onDeleteBookmark: (bookmarkId: Long) -> Unit,
     onDeleteNote: (noteId: Long) -> Unit,
     onStartOcr: () -> Unit,
@@ -124,211 +160,359 @@ fun LibraryShellScreen(
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    var tabletSidebarExpanded by remember { mutableStateOf(true) }
+    var topMenuExpanded by remember { mutableStateOf(false) }
+
+    val cycleTheme = {
+        val next = when (appThemeMode) {
+            "light" -> "dark"
+            "dark" -> "system"
+            else -> "light"
+        }
+        onAppThemeModeChange(next)
+    }
+
+    val themeIcon = when (appThemeMode) {
+        "light" -> Icons.Default.LightMode
+        "dark" -> Icons.Default.DarkMode
+        else -> Icons.Default.BrightnessAuto
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = true,
         drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.width(296.dp)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 12.dp),
-                ) {
-                    Text(
-                        text = "UNIVERSAL OFFLINE LIBRARY",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = "Perpustakaan PDF Offline · OCR Android",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(8.dp))
-                    AndroidNavSection.entries.forEach { section ->
-                        NavigationDrawerItem(
-                            icon = { Icon(section.icon, contentDescription = null) },
-                            label = { Text(section.label) },
-                            selected = activeSection == section,
-                            onClick = {
-                                onSectionChange(section)
-                                scope.launch { drawerState.close() }
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                        )
-                    }
-                }
+            ModalDrawerSheet(modifier = Modifier.width(284.dp)) {
+                SidebarNavigationContent(
+                    activeSection = activeSection,
+                    summary = summary,
+                    onSelect = { section ->
+                        onSectionChange(section)
+                        scope.launch { drawerState.close() }
+                    },
+                )
             }
         },
     ) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = activeSection.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWideTablet = maxWidth >= 760.dp
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (isWideTablet && tabletSidebarExpanded) {
+                    Surface(
+                        modifier = Modifier
+                            .width(264.dp)
+                            .fillMaxHeight(),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                    ) {
+                        SidebarNavigationContent(
+                            activeSection = activeSection,
+                            summary = summary,
+                            onSelect = onSectionChange,
                         )
-                    },
-                    navigationIcon = {
-                        IconButton(
-                            onClick = {
-                                scope.launch {
-                                    if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                    }
+                    VerticalDivider()
+                }
+
+                Scaffold(
+                    modifier = Modifier.weight(1f),
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    text = activeSection.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            navigationIcon = {
+                                IconButton(
+                                    onClick = {
+                                        if (isWideTablet) {
+                                            tabletSidebarExpanded = !tabletSidebarExpanded
+                                        } else {
+                                            scope.launch {
+                                                if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = "Tampilkan atau sembunyikan menu navigasi",
+                                    )
                                 }
                             },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = "Tampilkan atau sembunyikan menu navigasi",
-                            )
-                        }
+                            actions = {
+                                IconButton(onClick = { onSectionChange(AndroidNavSection.SEARCH) }) {
+                                    Icon(Icons.Default.Search, contentDescription = "Pencarian")
+                                }
+                                IconButton(onClick = cycleTheme) {
+                                    Icon(themeIcon, contentDescription = "Ubah Tema")
+                                }
+                                Box {
+                                    IconButton(onClick = { topMenuExpanded = true }) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Menu Lainnya")
+                                    }
+                                    DropdownMenu(
+                                        expanded = topMenuExpanded,
+                                        onDismissRequest = { topMenuExpanded = false },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Impor PDF / EPUB Lokal") },
+                                            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                            onClick = {
+                                                topMenuExpanded = false
+                                                onImportPdfClick()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Impor dari Windows (.uolbackup)") },
+                                            leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
+                                            onClick = {
+                                                topMenuExpanded = false
+                                                onSectionChange(AndroidNavSection.IMPORT_BACKUP)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Tautkan Ulang Folder (Relink)") },
+                                            leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
+                                            onClick = {
+                                                topMenuExpanded = false
+                                                onRelinkFolder()
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                        )
                     },
-                    actions = {
-                        IconButton(onClick = onImportPdfClick) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = "Impor File PDF",
-                            )
-                        }
-                    },
-                )
-            },
-        ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (!statusMessage.isNullOrBlank()) {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        ),
+                ) { innerPadding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = statusMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
+                        if (!statusMessage.isNullOrBlank()) {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = statusMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    OutlinedButton(onClick = onDismissStatusMessage) {
+                                        Text("Tutup")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (externalNotice != null) {
+                            ExternalPdfFallbackBanner(
+                                notice = externalNotice,
+                                onDismiss = onDismissExternalNotice,
+                                onJumpInternal = { docId ->
+                                    onDismissExternalNotice()
+                                    onOpenInternalReader(docId, externalNotice.targetPage, null)
+                                },
+                                firstMatchingDocId = externalNoticeDocumentId
+                                    ?: searchResults.firstOrNull()?.documentId
+                                    ?: documents.firstOrNull()?.id,
                             )
-                            OutlinedButton(onClick = onDismissStatusMessage) {
-                                Text("Tutup")
+                        }
+
+                        when (activeSection) {
+                            AndroidNavSection.DASHBOARD -> {
+                                DashboardSectionContent(
+                                    summary = summary,
+                                    documents = documents,
+                                    readingHistory = readingHistory,
+                                    ocrCapabilities = ocrCapabilities,
+                                    ocrProgress = ocrProgress,
+                                    onImportPdf = onImportPdfClick,
+                                    onNavigate = onSectionChange,
+                                    onRelinkFolder = onRelinkFolder,
+                                    onOpenInternal = onOpenInternalReader,
+                                    onOpenExternalPdf = onOpenExternalPdf,
+                                )
+                            }
+
+                            AndroidNavSection.DOCUMENTS -> {
+                                DocumentsSectionContent(
+                                    documents = documents,
+                                    folders = folders,
+                                    onImportPdf = onImportPdfClick,
+                                    onOpenBackupImport = { onSectionChange(AndroidNavSection.IMPORT_BACKUP) },
+                                    onRelinkFolder = onRelinkFolder,
+                                    onOpenInternal = onOpenInternalReader,
+                                    onOpenExternalPdf = onOpenExternalPdf,
+                                )
+                            }
+
+                            AndroidNavSection.SEARCH -> {
+                                SearchSectionContent(
+                                    searchQuery = searchQuery,
+                                    onSearchQueryChange = onSearchQueryChange,
+                                    onSubmitSearch = onSubmitSearch,
+                                    searchResults = searchResults,
+                                    totalDocuments = documents.size,
+                                    onImportPdf = onImportPdfClick,
+                                    onOpenInternal = onOpenInternalReader,
+                                    onOpenExternalPdf = onOpenExternalPdf,
+                                )
+                            }
+
+                            AndroidNavSection.UNINDEXED -> {
+                                UnindexedOcrSectionContent(
+                                    unindexedDocuments = unindexedDocuments,
+                                    ocrCapabilities = ocrCapabilities,
+                                    ocrProgress = ocrProgress,
+                                    onStartOcr = onStartOcr,
+                                    onPauseOcr = onPauseOcr,
+                                    onResumeOcr = onResumeOcr,
+                                    onCancelOcr = onCancelOcr,
+                                    onOpenInternal = { docId, page ->
+                                        onOpenInternalReader(docId, page, null)
+                                    },
+                                )
+                            }
+
+                            AndroidNavSection.BOOKMARKS -> {
+                                BookmarksSectionContent(
+                                    bookmarks = bookmarks,
+                                    onOpenInternal = onOpenInternalReader,
+                                    onDeleteBookmark = onDeleteBookmark,
+                                )
+                            }
+
+                            AndroidNavSection.NOTES -> {
+                                NotesSectionContent(
+                                    notes = notes,
+                                    onOpenInternal = onOpenInternalReader,
+                                    onDeleteNote = onDeleteNote,
+                                )
+                            }
+
+                            AndroidNavSection.HISTORY -> {
+                                HistorySectionContent(
+                                    history = readingHistory,
+                                    onOpenInternal = onOpenInternalReader,
+                                )
+                            }
+
+                            AndroidNavSection.IMPORT_BACKUP -> {
+                                ImportBackupSectionContent(
+                                    safTreeUriString = safTreeUriString,
+                                    inspection = backupInspection,
+                                    isInspecting = isInspectingBackup,
+                                    isImporting = isImportingBackup,
+                                    importReport = importReport,
+                                    relinkReport = relinkReport,
+                                    onPickBackupFile = onPickBackupFile,
+                                    onPickSafFolder = onPickSafTreeFolder,
+                                    onExecuteImport = onExecuteBackupImport,
+                                    onRelinkFolder = onRelinkFolder,
+                                    onGoToDocuments = { onSectionChange(AndroidNavSection.DOCUMENTS) },
+                                    onGoToSearch = { onSectionChange(AndroidNavSection.SEARCH) },
+                                )
+                            }
+
+                            AndroidNavSection.SETTINGS -> {
+                                SettingsSectionContent(
+                                    ocrCapabilities = ocrCapabilities,
+                                    ocrLanguage = ocrLanguage,
+                                    onOcrLanguageChange = onOcrLanguageChange,
+                                    appThemeMode = appThemeMode,
+                                    onAppThemeModeChange = onAppThemeModeChange,
+                                    syncReaderTheme = syncReaderTheme,
+                                    onSyncReaderThemeChange = onSyncReaderThemeChange,
+                                    safTreeUriString = safTreeUriString,
+                                    onPickSafFolder = onPickSafTreeFolder,
+                                    onRelinkFolder = onRelinkFolder,
+                                )
                             }
                         }
                     }
                 }
-
-                if (externalNotice != null) {
-                    ExternalPdfFallbackBanner(
-                        notice = externalNotice,
-                        onDismiss = onDismissExternalNotice,
-                        onJumpInternal = { docId ->
-                            onDismissExternalNotice()
-                            onOpenInternalReader(docId, externalNotice.targetPage)
-                        },
-                        firstMatchingDocId = externalNoticeDocumentId
-                            ?: searchResults.firstOrNull()?.documentId
-                            ?: documents.firstOrNull()?.id,
-                    )
-                }
-
-                when (activeSection) {
-                    AndroidNavSection.DASHBOARD -> {
-                        DashboardSectionContent(
-                            summary = summary,
-                            documents = documents,
-                            ocrCapabilities = ocrCapabilities,
-                            ocrProgress = ocrProgress,
-                            onImportPdf = onImportPdfClick,
-                            onNavigate = onSectionChange,
-                            onOpenInternal = onOpenInternalReader,
-                            onOpenExternalPdf = { docId, rel, page -> onOpenExternalPdf(docId, rel, page) },
-                        )
-                    }
-
-                    AndroidNavSection.DOCUMENTS -> {
-                        DocumentsSectionContent(
-                            documents = documents,
-                            onImportPdf = onImportPdfClick,
-                            onOpenInternal = onOpenInternalReader,
-                            onOpenExternalPdf = { docId, rel, page -> onOpenExternalPdf(docId, rel, page) },
-                        )
-                    }
-
-                    AndroidNavSection.SEARCH -> {
-                        SearchSectionContent(
-                            searchQuery = searchQuery,
-                            onSearchQueryChange = onSearchQueryChange,
-                            onSubmitSearch = onSubmitSearch,
-                            searchResults = searchResults,
-                            totalDocuments = documents.size,
-                            onImportPdf = onImportPdfClick,
-                            onOpenInternal = onOpenInternalReader,
-                            onOpenExternalPdf = { docId, rel, page -> onOpenExternalPdf(docId, rel, page) },
-                        )
-                    }
-
-                    AndroidNavSection.UNINDEXED -> {
-                        UnindexedOcrSectionContent(
-                            unindexedDocuments = unindexedDocuments,
-                            ocrCapabilities = ocrCapabilities,
-                            ocrProgress = ocrProgress,
-                            onStartOcr = onStartOcr,
-                            onPauseOcr = onPauseOcr,
-                            onResumeOcr = onResumeOcr,
-                            onCancelOcr = onCancelOcr,
-                            onOpenInternal = onOpenInternalReader,
-                        )
-                    }
-
-                    AndroidNavSection.BOOKMARKS -> {
-                        BookmarksSectionContent(
-                            bookmarks = bookmarks,
-                            onOpenInternal = onOpenInternalReader,
-                            onDeleteBookmark = onDeleteBookmark,
-                        )
-                    }
-
-                    AndroidNavSection.NOTES -> {
-                        NotesSectionContent(
-                            notes = notes,
-                            onOpenInternal = onOpenInternalReader,
-                            onDeleteNote = onDeleteNote,
-                        )
-                    }
-
-                    AndroidNavSection.HISTORY -> {
-                        HistorySectionContent(
-                            history = readingHistory,
-                            onOpenInternal = onOpenInternalReader,
-                        )
-                    }
-
-                    AndroidNavSection.SETTINGS -> {
-                        SettingsSectionContent(
-                            ocrCapabilities = ocrCapabilities,
-                            ocrLanguage = ocrLanguage,
-                            onOcrLanguageChange = onOcrLanguageChange,
-                        )
-                    }
-                }
             }
+        }
+    }
+}
+
+@Composable
+private fun SidebarNavigationContent(
+    activeSection: AndroidNavSection,
+    summary: AndroidDashboardSummary,
+    onSelect: (AndroidNavSection) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 12.dp),
+    ) {
+        Text(
+            text = "UNIVERSAL OFFLINE LIBRARY",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        )
+        Text(
+            text = "Offline · Windows-Parity · OCR Android",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(8.dp))
+        AndroidNavSection.entries.forEach { section ->
+            val badge = when (section) {
+                AndroidNavSection.DOCUMENTS -> summary.totalDocuments
+                AndroidNavSection.UNINDEXED -> summary.pendingOcrPages
+                AndroidNavSection.BOOKMARKS -> summary.bookmarkCount
+                AndroidNavSection.NOTES -> summary.noteCount
+                else -> 0
+            }
+            NavigationDrawerItem(
+                icon = { Icon(section.icon, contentDescription = null) },
+                label = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(section.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (badge > 0) {
+                            Text(
+                                text = badge.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                selected = activeSection == section,
+                onClick = { onSelect(section) },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            )
         }
     }
 }
@@ -376,13 +560,17 @@ private fun ExternalPdfFallbackBanner(
 private fun DashboardSectionContent(
     summary: AndroidDashboardSummary,
     documents: List<AndroidDocumentItem>,
+    readingHistory: List<AndroidReadingHistoryItem>,
     ocrCapabilities: AndroidOcrCapabilities,
     ocrProgress: AndroidOcrProgress,
     onImportPdf: () -> Unit,
     onNavigate: (AndroidNavSection) -> Unit,
-    onOpenInternal: (Long, Int) -> Unit,
+    onRelinkFolder: () -> Unit,
+    onOpenInternal: (Long, Int, String?) -> Unit,
     onOpenExternalPdf: (Long, String, Int) -> Unit,
 ) {
+    var moreOpen by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -394,7 +582,7 @@ private fun DashboardSectionContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Ringkasan Perpustakaan Offline",
+                        text = "Ringkasan Perpustakaan Digital",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
@@ -403,46 +591,117 @@ private fun DashboardSectionContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SummaryStatTile("Dokumen", summary.totalDocuments.toString(), Modifier.weight(1f))
-                        SummaryStatTile("Ter-OCR", "${summary.completedOcrPages}/${summary.totalPages}", Modifier.weight(1f))
-                        SummaryStatTile("Menunggu", summary.pendingOcrPages.toString(), Modifier.weight(1f))
+                        SummaryStatTile("PDF / EPUB", "${summary.totalPdf}/${summary.totalEpub}", Modifier.weight(1f))
+                        SummaryStatTile("Folder", summary.totalFolders.toString(), Modifier.weight(1f))
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        SummaryStatTile("Bookmark", summary.bookmarkCount.toString(), Modifier.weight(1f))
-                        SummaryStatTile("Catatan", summary.noteCount.toString(), Modifier.weight(1f))
-                        SummaryStatTile("Riwayat", summary.historyCount.toString(), Modifier.weight(1f))
+                        SummaryStatTile("Ter-OCR", summary.completedOcrPages.toString(), Modifier.weight(1f))
+                        SummaryStatTile("Teks Ekstrak", summary.extractedTextPages.toString(), Modifier.weight(1f))
+                        SummaryStatTile("File Hilang", summary.missingDocuments.toString(), Modifier.weight(1f))
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(onClick = onImportPdf, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Impor PDF")
-                        }
-                        OutlinedButton(
-                            onClick = { onNavigate(AndroidNavSection.SEARCH) },
-                            modifier = Modifier.weight(1f),
-                        ) {
+                        Button(onClick = { onNavigate(AndroidNavSection.SEARCH) }, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Search, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Pencarian")
+                            Text("Cari Dokumen")
+                        }
+                        OutlinedButton(onClick = onImportPdf, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Impor File")
+                        }
+                        Box {
+                            OutlinedButton(onClick = { moreOpen = true }) {
+                                Text("Menu Lainnya")
+                            }
+                            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Impor dari Windows (.uolbackup)") },
+                                    leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
+                                    onClick = {
+                                        moreOpen = false
+                                        onNavigate(AndroidNavSection.IMPORT_BACKUP)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Tautkan Ulang Folder (Relink SAF)") },
+                                    leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
+                                    onClick = {
+                                        moreOpen = false
+                                        onRelinkFolder()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (ocrProgress.state == AndroidOcrRunState.RUNNING) {
+                                                "Antrean OCR (${ocrProgress.processedPages}/${ocrProgress.totalPages})"
+                                            } else {
+                                                "Kelola OCR Offline (${ocrCapabilities.installedLanguages.joinToString("+").ifEmpty { "memuat..." }})"
+                                            },
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.FindInPage, contentDescription = null) },
+                                    onClick = {
+                                        moreOpen = false
+                                        onNavigate(AndroidNavSection.UNINDEXED)
+                                    },
+                                )
+                            }
                         }
                     }
-                    OutlinedButton(
-                        onClick = { onNavigate(AndroidNavSection.UNINDEXED) },
-                        modifier = Modifier.fillMaxWidth(),
+                }
+            }
+        }
+
+        val lastOpened = readingHistory.firstOrNull()
+        if (lastOpened != null) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            if (ocrProgress.state == AndroidOcrRunState.RUNNING) {
-                                "Antrean OCR Berjalan (${ocrProgress.processedPages}/${ocrProgress.totalPages})"
-                            } else {
-                                "Kelola OCR Offline (${ocrCapabilities.installedLanguages.joinToString("+").ifEmpty { "memuat..." }})"
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "LANJUTKAN MEMBACA · ${lastOpened.format} (${lastOpened.progressPercent.toInt()}%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = lastOpened.documentTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = lastOpened.lastChapterTitle ?: "Halaman ${lastOpened.lastPage}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                onOpenInternal(
+                                    lastOpened.documentId,
+                                    lastOpened.lastPage,
+                                    lastOpened.lastSectionIdentifier,
+                                )
                             },
-                        )
+                        ) {
+                            Text("Buka")
+                        }
                     }
                 }
             }
@@ -461,9 +720,17 @@ private fun DashboardSectionContent(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Tekan \"Impor PDF\" untuk memilih file PDF dari penyimpanan HP, microSD, atau Downloads. Setelah diimpor, Anda dapat membaca di aplikasi internal, menjalankan OCR offline (ind+eng), mencari kata, menambah bookmark/catatan, atau membuka PDF asli.",
+                            text = "Anda dapat mengimpor perpustakaan lengkap dari Windows (.uolbackup) tanpa perlu mengindeks/OCR ulang, atau memilih file PDF/EPUB langsung dari penyimpanan perangkat.",
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { onNavigate(AndroidNavSection.IMPORT_BACKUP) }) {
+                                Text("Impor dari Windows (.uolbackup)")
+                            }
+                            OutlinedButton(onClick = onImportPdf) {
+                                Text("Impor PDF/EPUB")
+                            }
+                        }
                     }
                 }
             }
@@ -478,8 +745,11 @@ private fun DashboardSectionContent(
             items(documents.take(8), key = { it.id }) { doc ->
                 DocumentCard(
                     doc = doc,
-                    onOpenInternal = { onOpenInternal(doc.id, 1) },
-                    onOpenExternalPdf = { onOpenExternalPdf(doc.id, doc.relativePath, 1) },
+                    onOpenInternal = { onOpenInternal(doc.id, 1, null) },
+                    onOpenExternalPdf = {
+                        onOpenExternalPdf(doc.id, doc.resolvedSourcePathOrUri ?: doc.relativePath, 1)
+                    },
+                    onRelink = onRelinkFolder,
                 )
             }
         }
@@ -494,11 +764,17 @@ private fun SummaryStatTile(label: String, value: String, modifier: Modifier = M
         shape = MaterialTheme.shapes.small,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -506,20 +782,140 @@ private fun SummaryStatTile(label: String, value: String, modifier: Modifier = M
 @Composable
 private fun DocumentsSectionContent(
     documents: List<AndroidDocumentItem>,
+    folders: List<AndroidFolderItem>,
     onImportPdf: () -> Unit,
-    onOpenInternal: (Long, Int) -> Unit,
+    onOpenBackupImport: () -> Unit,
+    onRelinkFolder: () -> Unit,
+    onOpenInternal: (Long, Int, String?) -> Unit,
     onOpenExternalPdf: (Long, String, Int) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Button(onClick = onImportPdf, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.FolderOpen, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Pilih & Impor File PDF dari HP")
+    var filterFormat by remember { mutableStateOf("ALL") }
+    var filterFolderPath by remember { mutableStateOf<String?>(null) }
+    var filterQuery by remember { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val visibleDocs = remember(documents, filterFormat, filterFolderPath, filterQuery) {
+        val q = filterQuery.trim().lowercase()
+        documents.filter { doc ->
+            val fmtOk = when (filterFormat) {
+                "PDF" -> doc.format == "PDF"
+                "EPUB" -> doc.format == "EPUB"
+                "MISSING" -> doc.isMissing
+                else -> true
+            }
+            val folderOk = filterFolderPath == null ||
+                doc.folderPath.equals(filterFolderPath, ignoreCase = true) ||
+                doc.relativePath.startsWith(filterFolderPath!! + "/", ignoreCase = true)
+            val textOk = q.isEmpty() ||
+                doc.title.lowercase().contains(q) ||
+                doc.author.lowercase().contains(q) ||
+                doc.relativePath.lowercase().contains(q)
+            fmtOk && folderOk && textOk
         }
-        if (documents.isEmpty()) {
+    }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = filterQuery,
+                onValueChange = { filterQuery = it },
+                placeholder = { Text("Saring judul atau folder...") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Box {
+                OutlinedButton(onClick = { menuExpanded = true }) {
+                    Text("Menu")
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Impor PDF / EPUB") },
+                        onClick = {
+                            menuExpanded = false
+                            onImportPdf()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Impor dari Windows (.uolbackup)") },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenBackupImport()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Tautkan Ulang Folder (Relink)") },
+                        onClick = {
+                            menuExpanded = false
+                            onRelinkFolder()
+                        },
+                    )
+                }
+            }
+        }
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                FilterChip(
+                    selected = filterFormat == "ALL",
+                    onClick = { filterFormat = "ALL" },
+                    label = { Text("Semua (${documents.size})") },
+                )
+            }
+            item {
+                FilterChip(
+                    selected = filterFormat == "PDF",
+                    onClick = { filterFormat = "PDF" },
+                    label = { Text("PDF (${documents.count { it.format == "PDF" }})") },
+                )
+            }
+            item {
+                FilterChip(
+                    selected = filterFormat == "EPUB",
+                    onClick = { filterFormat = "EPUB" },
+                    label = { Text("EPUB (${documents.count { it.format == "EPUB" }})") },
+                )
+            }
+            val missingCount = documents.count { it.isMissing }
+            if (missingCount > 0) {
+                item {
+                    FilterChip(
+                        selected = filterFormat == "MISSING",
+                        onClick = { filterFormat = "MISSING" },
+                        label = { Text("Belum Ditautkan ($missingCount)") },
+                    )
+                }
+            }
+        }
+
+        if (folders.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    FilterChip(
+                        selected = filterFolderPath == null,
+                        onClick = { filterFolderPath = null },
+                        label = { Text("Semua Folder") },
+                    )
+                }
+                items(folders, key = { it.id }) { folder ->
+                    FilterChip(
+                        selected = filterFolderPath == folder.relativePath,
+                        onClick = {
+                            filterFolderPath = if (filterFolderPath == folder.relativePath) null else folder.relativePath
+                        },
+                        label = { Text("${folder.relativePath} (${folder.documentCount})") },
+                    )
+                }
+            }
+        }
+
+        if (visibleDocs.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Belum ada berkas PDF diimpor. Gunakan tombol di atas untuk memilih satu atau beberapa PDF dari perangkat Anda.",
+                    text = "Belum ada dokumen yang cocok dengan filter ini. Gunakan Menu -> Impor PDF/EPUB atau Impor dari Windows (.uolbackup).",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(16.dp),
                 )
@@ -529,11 +925,14 @@ private fun DocumentsSectionContent(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(documents, key = { it.id }) { doc ->
+                items(visibleDocs, key = { it.id }) { doc ->
                     DocumentCard(
                         doc = doc,
-                        onOpenInternal = { onOpenInternal(doc.id, 1) },
-                        onOpenExternalPdf = { onOpenExternalPdf(doc.id, doc.relativePath, 1) },
+                        onOpenInternal = { onOpenInternal(doc.id, 1, null) },
+                        onOpenExternalPdf = {
+                            onOpenExternalPdf(doc.id, doc.resolvedSourcePathOrUri ?: doc.relativePath, 1)
+                        },
+                        onRelink = onRelinkFolder,
                     )
                 }
             }
@@ -546,14 +945,22 @@ private fun DocumentCard(
     doc: AndroidDocumentItem,
     onOpenInternal: () -> Unit,
     onOpenExternalPdf: () -> Unit,
+    onRelink: () -> Unit,
 ) {
+    var moreExpanded by remember { mutableStateOf(false) }
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val scopeText = if (doc.format == "EPUB") {
+                "${doc.totalSections} bab"
+            } else {
+                "${doc.totalPages} hal · Teks ${doc.extractedPages} · OCR ${doc.ocrPages}"
+            }
             Text(
-                text = "${doc.format} · ${doc.totalPages} halaman · OCR ${doc.ocrPages}/${doc.totalPages} (${doc.ocrStatus})",
+                text = "${doc.format} · $scopeText · ${doc.indexingStatus}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -562,24 +969,59 @@ private fun DocumentCard(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (doc.pendingPages > 0 || doc.failedOcrPages > 0) {
+            Text(
+                text = "${doc.author} · ${doc.relativePath}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (doc.isMissing) {
                 Text(
-                    text = "Menunggu OCR: ${doc.pendingPages} hal · Gagal: ${doc.failedOcrPages} hal",
+                    text = "Status berkas: MISSING (Indeks pencarian, teks OCR, bookmark & catatan tetap aman. Tautkan folder untuk membuka dokumen.)",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(onClick = onOpenInternal) {
-                    Text("Buka di Aplikasi Internal")
+                if (doc.isMissing) {
+                    OutlinedButton(onClick = onRelink) {
+                        Icon(Icons.Default.Link, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Tautkan Folder")
+                    }
+                } else {
+                    Button(onClick = onOpenInternal) {
+                        Text("Buka")
+                    }
                 }
-                OutlinedButton(onClick = onOpenExternalPdf) {
-                    Icon(Icons.Default.OpenInNew, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Buka PDF Asli")
+                if (doc.format == "PDF" && !doc.isMissing) {
+                    Box {
+                        OutlinedButton(onClick = { moreExpanded = true }) {
+                            Text("Menu Lainnya")
+                        }
+                        DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Buka PDF Asli (App Eksternal)") },
+                                leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null) },
+                                onClick = {
+                                    moreExpanded = false
+                                    onOpenExternalPdf()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Buka di Pembaca Internal") },
+                                onClick = {
+                                    moreExpanded = false
+                                    onOpenInternal()
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -594,7 +1036,7 @@ private fun SearchSectionContent(
     searchResults: List<AndroidSearchResult>,
     totalDocuments: Int,
     onImportPdf: () -> Unit,
-    onOpenInternal: (Long, Int) -> Unit,
+    onOpenInternal: (Long, Int, String?) -> Unit,
     onOpenExternalPdf: (Long, String, Int) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -616,15 +1058,15 @@ private fun SearchSectionContent(
                 ) {
                     Text(
                         text = if (totalDocuments == 0) {
-                            "Impor file PDF terlebih dahulu, lalu jalankan OCR untuk mencari isi halaman secara offline."
+                            "Impor perpustakaan dari Windows (.uolbackup) atau impor PDF/EPUB lokal terlebih dahulu."
                         } else {
-                            "Ketik minimal 2 huruf kata kunci di kotak pencarian untuk menemukan halaman pada $totalDocuments dokumen lokal."
+                            "Ketik minimal 2 huruf kata kunci di kotak pencarian untuk mencari seluruh teks PDF, hasil OCR Windows/Android, dan EPUB dari $totalDocuments dokumen lokal."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (totalDocuments == 0) {
                         Button(onClick = onImportPdf) {
-                            Text("Impor PDF Sekarang")
+                            Text("Impor PDF/EPUB Sekarang")
                         }
                     }
                 }
@@ -632,7 +1074,7 @@ private fun SearchSectionContent(
         } else if (searchResults.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Tidak ditemukan hasil untuk \"$searchQuery\". Jika dokumen berupa PDF hasil scan, pastikan OCR offline sudah dijalankan di menu Belum Terindeks / OCR.",
+                    text = "Tidak ditemukan hasil untuk \"$searchQuery\".",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(16.dp),
                 )
@@ -642,11 +1084,14 @@ private fun SearchSectionContent(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(searchResults, key = { "${it.documentId}-${it.pageNumber}-${it.matchType}" }) { item ->
+                items(
+                    searchResults,
+                    key = { "${it.documentId}-${it.pageNumber}-${it.sectionIdentifier}-${it.matchType}" },
+                ) { item ->
                     SearchResultCard(
                         item = item,
                         onOpenInternal = {
-                            onOpenInternal(item.documentId, item.pageNumber ?: 1)
+                            onOpenInternal(item.documentId, item.pageNumber ?: 1, item.sectionIdentifier)
                         },
                         onOpenExternalPdf = {
                             onOpenExternalPdf(item.documentId, item.relativePath, item.pageNumber ?: 1)
@@ -682,7 +1127,7 @@ private fun UnindexedOcrSectionContent(
         if (unindexedDocuments.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Tidak ada halaman tertunda untuk OCR saat ini. Impor PDF baru jika Anda ingin menjalankan OCR offline.",
+                    text = "Tidak ada halaman tertunda untuk OCR saat ini. Dokumen hasil OCR dari Windows tetap dipertahankan dan siap dicari tanpa perlu OCR ulang.",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(16.dp),
                 )
@@ -704,11 +1149,13 @@ private fun UnindexedOcrSectionContent(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Selesai OCR: ${doc.ocrPages}/${doc.totalPages} hal · Menunggu: ${doc.pendingPages} hal · Gagal: ${doc.failedOcrPages} hal",
+                                text = "Teks: ${doc.extractedPages} hal · OCR: ${doc.ocrPages}/${doc.totalPages} hal · Menunggu: ${doc.pendingPages} hal · Gagal: ${doc.failedOcrPages} hal",
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            OutlinedButton(onClick = { onOpenInternal(doc.id, 1) }) {
-                                Text("Buka di Pembaca Internal")
+                            if (!doc.isMissing) {
+                                OutlinedButton(onClick = { onOpenInternal(doc.id, 1) }) {
+                                    Text("Buka di Pembaca Internal")
+                                }
                             }
                         }
                     }
@@ -721,7 +1168,7 @@ private fun UnindexedOcrSectionContent(
 @Composable
 private fun BookmarksSectionContent(
     bookmarks: List<AndroidBookmarkItem>,
-    onOpenInternal: (Long, Int) -> Unit,
+    onOpenInternal: (Long, Int, String?) -> Unit,
     onDeleteBookmark: (Long) -> Unit,
 ) {
     if (bookmarks.isEmpty()) {
@@ -749,13 +1196,13 @@ private fun BookmarksSectionContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(bm.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${bm.documentTitle} · Halaman ${bm.pageNumber}",
+                                "${bm.documentTitle} · ${bm.format} · Halaman/Bab ${bm.pageNumber}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(6.dp))
-                            Button(onClick = { onOpenInternal(bm.documentId, bm.pageNumber) }) {
-                                Text("Buka Halaman ${bm.pageNumber}")
+                            Button(onClick = { onOpenInternal(bm.documentId, bm.pageNumber, bm.sectionIdentifier) }) {
+                                Text("Buka Posisi")
                             }
                         }
                         IconButton(onClick = { onDeleteBookmark(bm.id) }) {
@@ -771,7 +1218,7 @@ private fun BookmarksSectionContent(
 @Composable
 private fun NotesSectionContent(
     notes: List<AndroidNoteItem>,
-    onOpenInternal: (Long, Int) -> Unit,
+    onOpenInternal: (Long, Int, String?) -> Unit,
     onDeleteNote: (Long) -> Unit,
 ) {
     if (notes.isEmpty()) {
@@ -798,14 +1245,14 @@ private fun NotesSectionContent(
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                "${note.documentTitle} · Halaman ${note.pageNumber}",
+                                "${note.documentTitle} · ${note.format} · Halaman/Bab ${note.pageNumber}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(note.noteText, style = MaterialTheme.typography.bodyMedium)
                             Spacer(Modifier.height(4.dp))
-                            Button(onClick = { onOpenInternal(note.documentId, note.pageNumber) }) {
-                                Text("Buka Halaman ${note.pageNumber}")
+                            Button(onClick = { onOpenInternal(note.documentId, note.pageNumber, note.sectionIdentifier) }) {
+                                Text("Buka Posisi")
                             }
                         }
                         IconButton(onClick = { onDeleteNote(note.id) }) {
@@ -821,12 +1268,12 @@ private fun NotesSectionContent(
 @Composable
 private fun HistorySectionContent(
     history: List<AndroidReadingHistoryItem>,
-    onOpenInternal: (Long, Int) -> Unit,
+    onOpenInternal: (Long, Int, String?) -> Unit,
 ) {
     if (history.isEmpty()) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = "Riwayat membaca masih kosong. Dokumen yang dibuka di pembaca internal akan tercatat di sini.",
+                text = "Riwayat membaca masih kosong.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(16.dp),
             )
@@ -844,13 +1291,235 @@ private fun HistorySectionContent(
                     ) {
                         Text(item.documentTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Terakhir dibaca: Halaman ${item.lastPage}/${item.totalPages} (${item.progressPercent.toInt()}%)",
+                            "Terakhir dibaca (${item.format}): ${item.lastChapterTitle ?: "Halaman ${item.lastPage}"} · ${item.progressPercent.toInt()}%",
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        Button(onClick = { onOpenInternal(item.documentId, item.lastPage) }) {
-                            Text("Lanjutkan Halaman ${item.lastPage}")
+                        Button(
+                            onClick = {
+                                onOpenInternal(item.documentId, item.lastPage, item.lastSectionIdentifier)
+                            },
+                        ) {
+                            Text("Lanjutkan Membaca")
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportBackupSectionContent(
+    safTreeUriString: String?,
+    inspection: UolBackupInspection?,
+    isInspecting: Boolean,
+    isImporting: Boolean,
+    importReport: UolBackupImportReport?,
+    relinkReport: SafRelinkReport?,
+    onPickBackupFile: () -> Unit,
+    onPickSafFolder: () -> Unit,
+    onExecuteImport: (UolImportMode) -> Unit,
+    onRelinkFolder: () -> Unit,
+    onGoToDocuments: () -> Unit,
+    onGoToSearch: () -> Unit,
+) {
+    var selectedMode by remember { mutableStateOf(UolImportMode.MERGE) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Impor Perpustakaan dari Windows (.uolbackup)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Pindahkan database library.db, struktur folder, teks PDF/EPUB, hasil OCR, indeks FTS5, bookmark, catatan, dan riwayat membaca dari Windows ke Android tanpa perlu mengindeks atau OCR ulang.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !isInspecting && !isImporting,
+                        onClick = onPickBackupFile,
+                    ) {
+                        Text("1. Pilih Paket .uolbackup / .zip")
+                    }
+                    OutlinedButton(
+                        enabled = !isInspecting && !isImporting,
+                        onClick = onPickSafFolder,
+                    ) {
+                        Text("Pilih Folder SAF")
+                    }
+                }
+                if (isInspecting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text("Memeriksa header, manifest, SHA-256, dan integritas SQLite...", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Folder Utama Penyimpanan Android (SAF)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (safTreeUriString.isNullOrBlank()) {
+                        "Belum dipilih. Pilih folder di HP/SD Card tempat menyimpan PDF & EPUB sebelum memulai impor."
+                    } else {
+                        "Terpilih: $safTreeUriString"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                    enabled = !isImporting,
+                    onClick = onRelinkFolder,
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tautkan Ulang Folder Koleksi (Relink)")
+                }
+            }
+        }
+
+        if (inspection != null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!inspection.valid) {
+                        Text(
+                            text = "Validasi Paket Gagal",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = inspection.errorMessage ?: "Paket .uolbackup tidak valid.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        Text(
+                            text = "2. Ringkasan Isi Paket: ${inspection.sourceFileName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Cakupan: ${inspection.exportScope} · Skema v${inspection.schemaVersion} · SHA-256: ${if (inspection.sha256Verified) "Terverifikasi" else "Lewati"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Dokumen: ${inspection.documentCount} · Folder: ${inspection.folderCount} · Halaman: ${inspection.pageCount} (OCR: ${inspection.ocrPageCount}) · Chunk Pencarian: ${inspection.chunkCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            text = "Bookmark: ${inspection.bookmarkCount} · Catatan: ${inspection.noteCount} · Riwayat: ${inspection.historyCount} · Berkas terpaket: ${inspection.includedFilesCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+
+                        HorizontalDivider()
+                        Text(
+                            text = "3. Mode Impor",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = selectedMode == UolImportMode.MERGE,
+                                onClick = { selectedMode = UolImportMode.MERGE },
+                                label = { Text("Gabungkan Koleksi") },
+                            )
+                            FilterChip(
+                                selected = selectedMode == UolImportMode.NEW_LIBRARY,
+                                onClick = { selectedMode = UolImportMode.NEW_LIBRARY },
+                                label = { Text("Buat Perpustakaan Baru") },
+                            )
+                        }
+                        if (selectedMode == UolImportMode.NEW_LIBRARY) {
+                            Text(
+                                text = "Database lama akan dibackup otomatis sebelum diganti dengan library.db dari Windows.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        if (safTreeUriString.isNullOrBlank()) {
+                            Button(
+                                enabled = !isImporting,
+                                onClick = onPickSafFolder,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Pilih Folder Utama Android (Wajib Sebelum Impor)")
+                            }
+                        } else {
+                            Button(
+                                enabled = !isImporting,
+                                onClick = { onExecuteImport(selectedMode) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (isImporting) "Sedang Mengimpor & Menautkan..." else "4. Jalankan Impor Terverifikasi")
+                            }
+                        }
+                        if (isImporting) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        }
+
+        if (importReport != null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = if (importReport.ok) "Laporan Akhir Impor Windows -> Android" else "Impor Gagal / Dibatalkan",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(importReport.message, style = MaterialTheme.typography.bodySmall)
+                    if (importReport.ok) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onGoToSearch) { Text("Uji Pencarian") }
+                            OutlinedButton(onClick = onGoToDocuments) { Text("Lihat Dokumen") }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (relinkReport != null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Hasil Relink Folder SAF",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Dipindai: ${relinkReport.scannedFiles} file · Tertaut: ${relinkReport.linkedCount} · Belum ditemukan: ${relinkReport.missingCount} (path=${relinkReport.matchedByPath}, size+nama=${relinkReport.matchedBySizeAndName}, sha256=${relinkReport.matchedByHash}, nama=${relinkReport.matchedByNameOnly})",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         }
@@ -862,8 +1531,82 @@ private fun SettingsSectionContent(
     ocrCapabilities: AndroidOcrCapabilities,
     ocrLanguage: String,
     onOcrLanguageChange: (String) -> Unit,
+    appThemeMode: String,
+    onAppThemeModeChange: (String) -> Unit,
+    syncReaderTheme: Boolean,
+    onSyncReaderThemeChange: (Boolean) -> Unit,
+    safTreeUriString: String?,
+    onPickSafFolder: () -> Unit,
+    onRelinkFolder: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Tema Aplikasi & Reader",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        "light" to "Terang",
+                        "dark" to "Gelap",
+                        "system" to "Ikuti Sistem",
+                    ).forEach { (id, lbl) ->
+                        FilterChip(
+                            selected = appThemeMode == id,
+                            onClick = { onAppThemeModeChange(id) },
+                            label = { Text(lbl) },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Sinkronkan tema Reader (PDF/EPUB) dengan tema aplikasi",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = syncReaderTheme,
+                        onCheckedChange = onSyncReaderThemeChange,
+                    )
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Folder Koleksi Android (SAF)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = safTreeUriString ?: "Belum ada folder SAF yang ditautkan.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onPickSafFolder) { Text("Pilih Folder SAF") }
+                    OutlinedButton(onClick = onRelinkFolder) { Text("Relink Dokumen") }
+                }
+            }
+        }
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -871,7 +1614,7 @@ private fun SettingsSectionContent(
             ) {
                 Text(
                     text = "Pengaturan OCR Offline Android",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
@@ -893,6 +1636,7 @@ private fun SettingsSectionContent(
                 }
             }
         }
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -904,7 +1648,7 @@ private fun SettingsSectionContent(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Aplikasi Android ini tidak memiliki izin akses internet dan memproses seluruh pencarian SQLite, pembacaan PDF, serta OCR secara lokal di perangkat.",
+                    text = "Aplikasi Android ini tidak memiliki izin akses internet dan memproses seluruh pencarian SQLite FTS5, pembacaan PDF/EPUB, migrasi .uolbackup, serta OCR secara lokal di perangkat.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -987,8 +1731,14 @@ private fun SearchResultCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val locText = buildString {
+                append("${item.format} · ${item.matchType}")
+                item.pageNumber?.let { append(" · Halaman $it") }
+                item.chapterTitle?.let { append(" · $it") }
+                if (item.isMissing) append(" · File belum ditautkan")
+            }
             Text(
-                text = "${item.format} · ${item.matchType}${item.pageNumber?.let { " · Halaman $it" } ?: ""}",
+                text = locText,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -1001,14 +1751,14 @@ private fun SearchResultCard(
                 text = item.snippet,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            if (item.format == "PDF") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(onClick = onOpenInternal) {
-                        Text("Buka di Aplikasi Internal")
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = onOpenInternal) {
+                    Text("Buka di Aplikasi Internal")
+                }
+                if (item.format == "PDF") {
                     OutlinedButton(onClick = onOpenExternalPdf) {
                         Text("Buka PDF Asli")
                     }

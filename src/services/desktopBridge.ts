@@ -10,7 +10,7 @@ export interface UolDesktopBridge {
   getRuntimeInfo?: () => Promise<{ appVersion: string; userDataPath: string; dbPath: string }>;
   selectFolder: (title?: string) => Promise<string | null>;
   selectDocumentFile?: () => Promise<string | null>;
-  selectExportZipPath?: () => Promise<string | null>;
+  selectExportZipPath?: (exportFormat?: string) => Promise<string | null>;
   selectImportZipFile?: () => Promise<string | null>;
   openReaderFileDialog?: () => Promise<ExternalReaderFileDescriptor | null>;
   openWithDefaultReader?: (params: { documentId?: number; filePath?: string }) => Promise<{ ok: boolean; filePath: string }>;
@@ -137,9 +137,9 @@ export async function selectDesktopDocumentFile(): Promise<string | null> {
   return null;
 }
 
-export async function selectDesktopExportZipPath(): Promise<string | null> {
+export async function selectDesktopExportZipPath(exportFormat?: string): Promise<string | null> {
   if (window.uolDesktop?.selectExportZipPath) {
-    return window.uolDesktop.selectExportZipPath();
+    return window.uolDesktop.selectExportZipPath(exportFormat);
   }
   return null;
 }

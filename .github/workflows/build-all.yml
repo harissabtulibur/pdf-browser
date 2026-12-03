@@ -30,7 +30,8 @@ jobs:
             {
               echo "### Universal Offline Library — Build All Summary"
               echo "- **Windows Build (EXE)**: \`${WIN_RESULT}\` -> Artifact \`UniversalOfflineLibrary-Windows\` (\`installer/dist/UniversalOfflineLibrary-Setup.exe\`)"
-              echo "- **Android Build (APK)**: \`${AND_RESULT}\` -> Artifact \`UniversalOfflineLibrary-Android\` (\`android/dist/UniversalOfflineLibrary-Android.apk\`, \`UniversalOfflineLibrary-Android-debug.apk\`)"
+              echo "- **Android Build (Debug APK)**: \`${AND_RESULT}\` -> Artifact \`UniversalOfflineLibrary-Android-Debug\` (\`android/dist/UniversalOfflineLibrary-debug.apk\`)"
+              echo "- **Android Build (Release APK)**: \`${AND_RESULT}\` -> Artifact \`UniversalOfflineLibrary-Android-Release\` (\`android/dist/UniversalOfflineLibrary-release.apk\`)"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 

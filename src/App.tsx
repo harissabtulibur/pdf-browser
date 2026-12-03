@@ -208,7 +208,12 @@ export default function App() {
           onToggleTheme={() =>
             setSettings({
               ...settings,
-              theme: settings.theme === 'dark' ? 'light' : 'dark',
+              theme:
+                settings.theme === 'light'
+                  ? 'dark'
+                  : settings.theme === 'dark'
+                    ? 'system'
+                    : 'light',
             })
           }
           onOpenMobileMenu={handleToggleSidebar}
