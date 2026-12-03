@@ -241,45 +241,14 @@ jobs:
 
           # Smoke-test frozen uol-backend.exe in the exact installed layout without global PATH
           $tempDb = Join-Path $env:TEMP "uol_smoke_$([guid]::NewGuid().ToString('N')).db"
-          $stderrLog = Join-Path $env:TEMP "uol_smoke_$([guid]::NewGuid().ToString('N')).log"
-          $origPath = $env:PATH
-          $origOcrDir = $env:UOL_OCR_DIR
-          $origTessDir = $env:UOL_TESSDATA_DIR
-          $origTessPrefix = $env:TESSDATA_PREFIX
+          $resolvedBackend = (Resolve-Path $unpackedBackend).Path
           try {
-            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-            Remove-Item Env:UOL_OCR_DIR -ErrorAction SilentlyContinue
-            Remove-Item Env:UOL_TESSDATA_DIR -ErrorAction SilentlyContinue
-            Remove-Item Env:TESSDATA_PREFIX -ErrorAction SilentlyContinue
-
-            $rpcInput = @(
-              '{"action":"ping","requestId":1}',
-              '{"action":"get_ocr_capabilities","requestId":2}'
-            ) -join "`n"
-            $prevEap = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            $stdoutLines = @($rpcInput | & (Resolve-Path $unpackedBackend).Path --db $tempDb 2> $stderrLog)
-            $backendExit = $LASTEXITCODE
-            $ErrorActionPreference = $prevEap
-
-            $stderrText = if (Test-Path $stderrLog) { Get-Content $stderrLog -Raw } else { "" }
-            if ($backendExit -ne 0) {
-              throw "Smoke test uol-backend.exe gagal (exit code $backendExit):`nSTDOUT:`n$($stdoutLines -join "`n")`nSTDERR:`n$stderrText"
-            }
-            $jsonLines = $stdoutLines | Where-Object { $_ -match '^\{' }
-            if (-not ($jsonLines | Where-Object { $_ -match '"requestId":\s*1' -and $_ -match '"ok":\s*true' })) {
-              throw "uol-backend.exe gagal merespons ping:`nSTDOUT:`n$($stdoutLines -join "`n")`nSTDERR:`n$stderrText"
-            }
-            if (-not ($jsonLines | Where-Object { $_ -match '"requestId":\s*2' -and $_ -match '"ready":\s*true' })) {
-              throw "uol-backend.exe gagal mendeteksi bundel OCR terinstal (ind+eng):`nSTDOUT:`n$($stdoutLines -join "`n")`nSTDERR:`n$stderrText"
+            python tests/smoke_check_frozen_backend.py $resolvedBackend $tempDb
+            if ($LASTEXITCODE -ne 0) {
+              throw "Smoke test uol-backend.exe gagal (exit code $LASTEXITCODE)."
             }
           } finally {
-            $env:PATH = $origPath
-            if ($null -ne $origOcrDir) { $env:UOL_OCR_DIR = $origOcrDir }
-            if ($null -ne $origTessDir) { $env:UOL_TESSDATA_DIR = $origTessDir }
-            if ($null -ne $origTessPrefix) { $env:TESSDATA_PREFIX = $origTessPrefix }
             Remove-Item -Force "$tempDb*" -ErrorAction SilentlyContinue
-            Remove-Item -Force $stderrLog -ErrorAction SilentlyContinue
           }
 
           $env:PATH = (Resolve-Path "$unpackedOcr/dll").Path + ";" + (Resolve-Path "$unpackedOcr").Path + ";$env:SystemRoot\System32;$env:SystemRoot"
