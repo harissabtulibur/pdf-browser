@@ -429,10 +429,16 @@ class UolBackupImporter(
                 // SHA-256 already proves library.db integrity byte-for-byte; only run slow PRAGMA quick_check when SHA-256 is absent.
                 var integrityOk = true
                 if (!hasExpectedSha) {
-                    integrityOk = false
-                    db.rawQuery("PRAGMA quick_check(1);", null).use { cur ->
-                        if (cur.moveToFirst()) {
-                            integrityOk = cur.getString(0)?.equals("ok", ignoreCase = true) == true
+                    integrityOk = runCatching {
+                        db.rawQuery("PRAGMA quick_check(1);", null).use { cur ->
+                            cur.moveToFirst() && cur.getString(0)?.equals("ok", ignoreCase = true) == true
+                        }
+                    }.getOrElse { err ->
+                        val msg = (err.message ?: "").lowercase()
+                        if (msg.contains("fts5") || msg.contains("no such module")) {
+                            hasTable(db, "documents")
+                        } else {
+                            false
                         }
                     }
                 } else {
@@ -821,7 +827,7 @@ class UolBackupImporter(
                     } else {
                         append("Database .db dimuat instan dalam ${elapsedLabel} dtk: ")
                     }
-                    append("$docsImported dokumen, $ocrPreserved halaman OCR, $chunksImported chunk FTS5 siap dicari.")
+                    append("$docsImported dokumen, $ocrPreserved halaman OCR, $chunksImported chunk indeks pencarian siap dicari.")
                     if (relinkReport != null) {
                         append(" Tertaut: ${relinkReport.linkedCount}, belum ditemukan: ${relinkReport.missingCount}.")
                     } else if (effectiveSafUri != null) {
@@ -984,7 +990,7 @@ class UolBackupImporter(
                 stagedDbFile.copyTo(repository.dbFile, overwrite = true)
                 repository.invalidateSchemaCache()
 
-                onProgress(0.42f, "Menyesuaikan skema & indeks pencarian FTS5...")
+                onProgress(0.42f, "Menyesuaikan skema & indeks pencarian FTS...")
                 repository.openWritableDatabase().use { db ->
                     db.beginTransaction()
                     try {
@@ -1015,7 +1021,7 @@ class UolBackupImporter(
                         // Normalize backslashes in Windows relative paths only when needed
                         db.execSQL("UPDATE documents SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0")
                         db.execSQL("UPDATE folders SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0")
-                        onProgress(0.50f, "Memeriksa kesesuaian indeks FTS5...")
+                        onProgress(0.50f, "Memeriksa kesesuaian indeks pencarian FTS...")
                         repository.rebuildFtsIndexes(db)
 
                         docsImported = queryIntScalar(db, "SELECT COUNT(*) FROM documents")
@@ -1073,7 +1079,7 @@ class UolBackupImporter(
                             notesImported = docStats.importedNotes
                             historyImported = docStats.importedHistory
 
-                            onProgress(0.56f, "Memperbarui indeks pencarian FTS5...")
+                            onProgress(0.56f, "Memperbarui indeks pencarian FTS...")
                             repository.rebuildFtsIndexes(dstDb)
                             dstDb.setTransactionSuccessful()
                         } finally {
@@ -1616,7 +1622,7 @@ class UolBackupImporter(
                     onProgress(frac, "Memindai berkas ($idx/$total) · $registeredNew baru...")
                 }
 
-                onProgress(0.94f, "Membangun indeks pencarian FTS5...")
+                onProgress(0.94f, "Membangun indeks pencarian FTS...")
                 db.beginTransaction()
                 try {
                     repository.rebuildFtsIndexes(db)

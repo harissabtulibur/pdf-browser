@@ -145,6 +145,11 @@ class OcrCheckpointRepository(
     @Volatile
     private var schemaEnsured: Boolean = false
 
+    @Volatile
+    private var cachedFts5Supported: Boolean? = null
+
+    private val schemaLock = Any()
+
     fun getActiveDbFileName(): String = activeDbFileName
 
     fun switchDatabaseFile(newDbFileName: String) {
@@ -170,17 +175,30 @@ class OcrCheckpointRepository(
         runCatching { db.execSQL("PRAGMA mmap_size = 0;") }
     }
 
-    fun openWritableDatabase(): SQLiteDatabase {
-        dbFile.parentFile?.mkdirs()
+    private fun openConfiguredWritableConnection(): SQLiteDatabase {
         val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
         runCatching { db.setForeignKeyConstraintsEnabled(true) }.onFailure {
             runCatching { db.execSQL("PRAGMA foreign_keys = ON;") }
         }
-        db.enableWriteAheadLogging()
+        runCatching { db.enableWriteAheadLogging() }
         configureLightweightPragmas(db)
+        return db
+    }
+
+    fun openWritableDatabase(): SQLiteDatabase {
+        dbFile.parentFile?.mkdirs()
+        var db = openConfiguredWritableConnection()
         if (!schemaEnsured) {
-            ensureCompatibleSchema(db)
-            schemaEnsured = true
+            synchronized(schemaLock) {
+                if (!schemaEnsured) {
+                    if (sanitizeUnsupportedFtsIfNeeded(db)) {
+                        runCatching { db.close() }
+                        db = openConfiguredWritableConnection()
+                    }
+                    ensureCompatibleSchema(db)
+                    schemaEnsured = true
+                }
+            }
         }
         return db
     }
@@ -495,172 +513,534 @@ class OcrCheckpointRepository(
         ensureFtsTablesAndTriggers(db)
     }
 
-    fun ensureFtsTablesAndTriggers(db: SQLiteDatabase) {
-        val contentFtsUsable = runCatching {
-            db.rawQuery("SELECT rowid FROM content_chunks_fts LIMIT 1", null).use { it.moveToFirst() }
-        }.isSuccess
-        if (!contentFtsUsable) {
-            // Drop potentially incompatible Windows FTS5 virtual table/triggers (e.g. remove_diacritics 2 on API 29)
-            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_content_chunks_ai;") }
-            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_content_chunks_ad;") }
-            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_content_chunks_au;") }
-            runCatching { db.execSQL("DROP TABLE IF EXISTS content_chunks_fts;") }
+    private fun isFts5Supported(db: SQLiteDatabase): Boolean {
+        cachedFts5Supported?.let { return it }
+        val supported = runCatching {
+            db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS temp._uol_fts5_probe USING fts5(x);")
+            db.execSQL("DROP TABLE IF EXISTS temp._uol_fts5_probe;")
+            true
+        }.getOrElse {
+            runCatching { db.execSQL("DROP TABLE IF EXISTS temp._uol_fts5_probe;") }
+            false
+        }
+        cachedFts5Supported = supported
+        return supported
+    }
 
-            val created = runCatching {
-                db.execSQL(
-                    """
-                    CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
-                        chunk_text,
-                        content='content_chunks',
-                        content_rowid='id',
-                        tokenize='unicode61 remove_diacritics 2'
-                    );
-                    """.trimIndent(),
-                )
-            }.isSuccess || runCatching {
-                db.execSQL(
-                    """
-                    CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
-                        chunk_text,
-                        content='content_chunks',
-                        content_rowid='id',
-                        tokenize='unicode61'
-                    );
-                    """.trimIndent(),
-                )
-            }.isSuccess
+    private fun escapeSqlIdentifier(name: String): String = name.replace("\"", "\"\"")
 
-            if (created) {
+    private fun getMasterTableSql(db: SQLiteDatabase, tableName: String): String? {
+        return runCatching {
+            db.rawQuery(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                arrayOf(tableName),
+            ).use { cur ->
+                if (cur.moveToFirst()) cur.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun isVirtualTableUsingModule(
+        db: SQLiteDatabase,
+        tableName: String,
+        moduleName: String,
+    ): Boolean {
+        val sql = getMasterTableSql(db, tableName)?.lowercase() ?: return false
+        return Regex("""using\s+${Regex.escape(moduleName.lowercase())}\b""").containsMatchIn(sql)
+    }
+
+    private fun isFtsTableQueryable(db: SQLiteDatabase, tableName: String): Boolean {
+        return runCatching {
+            db.rawQuery("SELECT rowid FROM $tableName LIMIT 1", null).use { it.moveToFirst() }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun findFtsTriggerNames(
+        db: SQLiteDatabase,
+        ftsTableName: String,
+        baseTableName: String,
+    ): List<String> {
+        val list = mutableListOf<String>()
+        val targetFtsLower = ftsTableName.lowercase()
+        val targetBaseLower = baseTableName.lowercase()
+        runCatching {
+            db.rawQuery(
+                "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger'",
+                null,
+            ).use { cur ->
+                while (cur.moveToNext()) {
+                    val trigName = cur.getString(0) ?: continue
+                    val tblName = (cur.getString(1) ?: "").lowercase()
+                    val sqlLower = (cur.getString(2) ?: "").lowercase()
+                    val trigLower = trigName.lowercase()
+                    val referencesTarget = sqlLower.contains(targetFtsLower) ||
+                        (tblName == targetBaseLower && (sqlLower.contains("fts") || trigLower.contains("fts")))
+                    if (referencesTarget) {
+                        list.add(trigName)
+                    }
+                }
+            }
+        }
+        return list
+    }
+
+    private fun hasFts5SyntaxTrigger(
+        db: SQLiteDatabase,
+        ftsTableName: String,
+        baseTableName: String,
+    ): Boolean {
+        val targetFtsLower = ftsTableName.lowercase()
+        val targetBaseLower = baseTableName.lowercase()
+        return runCatching {
+            db.rawQuery(
+                "SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger'",
+                null,
+            ).use { cur ->
+                while (cur.moveToNext()) {
+                    val tblName = (cur.getString(0) ?: "").lowercase()
+                    val sqlLower = (cur.getString(1) ?: "").lowercase()
+                    if ((tblName == targetBaseLower || sqlLower.contains(targetFtsLower)) &&
+                        (sqlLower.contains("insert into $targetFtsLower($targetFtsLower") || sqlLower.contains("fts5"))
+                    ) {
+                        return@use true
+                    }
+                }
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Drops all triggers and virtual/shadow tables associated with [ftsTableName].
+     * When SQLite lacks the virtual table's module (e.g., Android SQLite without `fts5`),
+     * normal `DROP TABLE` fails with `no such module: fts5`; this falls back to dropping
+     * real shadow tables to reclaim pages and scrubbing the orphaned virtual table/trigger
+     * rows via `PRAGMA writable_schema = ON`.
+     * Returns `true` if `writable_schema` was modified and the caller should reopen the DB.
+     */
+    private fun dropFtsTriggersAndTable(
+        db: SQLiteDatabase,
+        ftsTableName: String,
+        baseTableName: String,
+    ): Boolean {
+        for (trigName in findFtsTriggerNames(db, ftsTableName, baseTableName)) {
+            runCatching {
+                db.execSQL("DROP TRIGGER IF EXISTS \"${escapeSqlIdentifier(trigName)}\";")
+            }
+        }
+        runCatching {
+            db.execSQL("DROP TABLE IF EXISTS \"${escapeSqlIdentifier(ftsTableName)}\";")
+        }
+
+        val ftsStillExists = getMasterTableSql(db, ftsTableName) != null
+        val remainingTriggers = findFtsTriggerNames(db, ftsTableName, baseTableName)
+        if (!ftsStillExists && remainingTriggers.isEmpty()) {
+            return false
+        }
+
+        val prefix = "${ftsTableName}_"
+        if (ftsStillExists) {
+            val shadowTables = mutableListOf<String>()
+            runCatching {
+                db.rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, ${prefix.length}) = ?",
+                    arrayOf(prefix),
+                ).use { cur ->
+                    while (cur.moveToNext()) {
+                        cur.getString(0)?.let { shadowTables.add(it) }
+                    }
+                }
+            }
+            for (shadow in shadowTables) {
                 runCatching {
-                    db.execSQL(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ai AFTER INSERT ON content_chunks BEGIN
-                            INSERT INTO content_chunks_fts(rowid, chunk_text)
-                            VALUES (new.id, new.chunk_text);
-                        END;
-                        """.trimIndent(),
-                    )
-                    db.execSQL(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ad AFTER DELETE ON content_chunks BEGIN
-                            INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text)
-                            VALUES ('delete', old.id, old.chunk_text);
-                        END;
-                        """.trimIndent(),
-                    )
-                    db.execSQL(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_content_chunks_au AFTER UPDATE ON content_chunks BEGIN
-                            INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text)
-                            VALUES ('delete', old.id, old.chunk_text);
-                            INSERT INTO content_chunks_fts(rowid, chunk_text)
-                            VALUES (new.id, new.chunk_text);
-                        END;
-                        """.trimIndent(),
-                    )
+                    db.execSQL("DROP TABLE IF EXISTS \"${escapeSqlIdentifier(shadow)}\";")
                 }
             }
         }
 
-        val metaFtsUsable = runCatching {
-            db.rawQuery("SELECT rowid FROM documents_metadata_fts LIMIT 1", null).use { it.moveToFirst() }
-        }.isSuccess
-        if (!metaFtsUsable) {
-            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_documents_meta_ai;") }
-            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_documents_meta_ad;") }
-            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_documents_meta_au;") }
-            runCatching { db.execSQL("DROP TABLE IF EXISTS documents_metadata_fts;") }
+        if (db.inTransaction()) {
+            return false
+        }
 
-            val createdMeta = runCatching {
+        db.execSQL("PRAGMA writable_schema = ON;")
+        try {
+            db.execSQL(
+                """
+                DELETE FROM sqlite_master
+                WHERE name = ?
+                   OR substr(name, 1, ${prefix.length}) = ?
+                   OR tbl_name = ?
+                   OR substr(tbl_name, 1, ${prefix.length}) = ?
+                   OR (
+                       type = 'trigger'
+                       AND (
+                           instr(lower(COALESCE(sql, '')), ?) > 0
+                           OR (
+                               lower(tbl_name) = ?
+                               AND (instr(lower(COALESCE(sql, '')), 'fts') > 0 OR instr(lower(name), 'fts') > 0)
+                           )
+                       )
+                   )
+                """.trimIndent(),
+                arrayOf<Any>(
+                    ftsTableName,
+                    prefix,
+                    ftsTableName,
+                    prefix,
+                    ftsTableName.lowercase(),
+                    baseTableName.lowercase(),
+                ),
+            )
+        } finally {
+            runCatching { db.execSQL("PRAGMA writable_schema = OFF;") }
+            runCatching { db.execSQL("PRAGMA writable_schema = RESET;") }
+        }
+        return true
+    }
+
+    private fun sanitizeUnsupportedFtsIfNeeded(db: SQLiteDatabase): Boolean {
+        val fts5Ok = isFts5Supported(db)
+        var usedWritableSchema = false
+
+        val contentSql = getMasterTableSql(db, "content_chunks_fts")
+        val contentHasBadFts5 = !fts5Ok && contentSql != null && isVirtualTableUsingModule(db, "content_chunks_fts", "fts5")
+        val contentUnusable = contentSql != null && !isFtsTableQueryable(db, "content_chunks_fts")
+        val hasDanglingChunkFts5Trg = !fts5Ok && findFtsTriggerNames(db, "content_chunks_fts", "content_chunks")
+            .isNotEmpty() && (contentHasBadFts5 || contentSql == null || hasFts5SyntaxTrigger(db, "content_chunks_fts", "content_chunks"))
+        if (contentHasBadFts5 || contentUnusable || hasDanglingChunkFts5Trg) {
+            if (dropFtsTriggersAndTable(db, "content_chunks_fts", "content_chunks")) {
+                usedWritableSchema = true
+            }
+        }
+
+        val metaSql = getMasterTableSql(db, "documents_metadata_fts")
+        val metaHasBadFts5 = !fts5Ok && metaSql != null && isVirtualTableUsingModule(db, "documents_metadata_fts", "fts5")
+        val metaUnusable = metaSql != null && !isFtsTableQueryable(db, "documents_metadata_fts")
+        val hasDanglingMetaFts5Trg = !fts5Ok && findFtsTriggerNames(db, "documents_metadata_fts", "documents")
+            .isNotEmpty() && (metaHasBadFts5 || metaSql == null || hasFts5SyntaxTrigger(db, "documents_metadata_fts", "documents"))
+        if (metaHasBadFts5 || metaUnusable || hasDanglingMetaFts5Trg) {
+            if (dropFtsTriggersAndTable(db, "documents_metadata_fts", "documents")) {
+                usedWritableSchema = true
+            }
+        }
+
+        return usedWritableSchema
+    }
+
+    private fun ensureContentChunksFts5Triggers(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ai AFTER INSERT ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(rowid, chunk_text)
+                    VALUES (new.id, new.chunk_text);
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ad AFTER DELETE ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text)
+                    VALUES ('delete', old.id, old.chunk_text);
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_au AFTER UPDATE ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text)
+                    VALUES ('delete', old.id, old.chunk_text);
+                    INSERT INTO content_chunks_fts(rowid, chunk_text)
+                    VALUES (new.id, new.chunk_text);
+                END;
+                """.trimIndent(),
+            )
+        }
+    }
+
+    private fun ensureDocumentsMetaFts5Triggers(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ai AFTER INSERT ON documents BEGIN
+                    INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
+                    VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ad AFTER DELETE ON documents BEGIN
+                    INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
+                    VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_documents_meta_au AFTER UPDATE ON documents BEGIN
+                    INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
+                    VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
+                    INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
+                    VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+                END;
+                """.trimIndent(),
+            )
+        }
+    }
+
+    private fun ensureContentChunksFts4Triggers(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ai AFTER INSERT ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(docid, chunk_text)
+                    VALUES (new.id, new.chunk_text);
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_bd BEFORE DELETE ON content_chunks BEGIN
+                    DELETE FROM content_chunks_fts WHERE docid = old.id;
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_bu BEFORE UPDATE OF chunk_text ON content_chunks BEGIN
+                    DELETE FROM content_chunks_fts WHERE docid = old.id;
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_au AFTER UPDATE OF chunk_text ON content_chunks BEGIN
+                    INSERT INTO content_chunks_fts(docid, chunk_text)
+                    VALUES (new.id, new.chunk_text);
+                END;
+                """.trimIndent(),
+            )
+        }
+    }
+
+    private fun ensureDocumentsMetaFts4Triggers(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ai AFTER INSERT ON documents BEGIN
+                    INSERT INTO documents_metadata_fts(docid, title, author, relative_path)
+                    VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_documents_meta_bd BEFORE DELETE ON documents BEGIN
+                    DELETE FROM documents_metadata_fts WHERE docid = old.id;
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_documents_meta_bu BEFORE UPDATE OF title, author, relative_path ON documents BEGIN
+                    DELETE FROM documents_metadata_fts WHERE docid = old.id;
+                END;
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS trg_documents_meta_au AFTER UPDATE OF title, author, relative_path ON documents BEGIN
+                    INSERT INTO documents_metadata_fts(docid, title, author, relative_path)
+                    VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+                END;
+                """.trimIndent(),
+            )
+        }
+    }
+
+    fun ensureFtsTablesAndTriggers(db: SQLiteDatabase) {
+        val fts5Ok = isFts5Supported(db)
+
+        if (fts5Ok) {
+            val contentUsable = isFtsTableQueryable(db, "content_chunks_fts")
+            if (!contentUsable) {
+                dropFtsTriggersAndTable(db, "content_chunks_fts", "content_chunks")
+                val created = runCatching {
+                    db.execSQL(
+                        """
+                        CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
+                            chunk_text,
+                            content='content_chunks',
+                            content_rowid='id',
+                            tokenize='unicode61 remove_diacritics 2'
+                        );
+                        """.trimIndent(),
+                    )
+                }.isSuccess || runCatching {
+                    db.execSQL(
+                        """
+                        CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
+                            chunk_text,
+                            content='content_chunks',
+                            content_rowid='id',
+                            tokenize='unicode61'
+                        );
+                        """.trimIndent(),
+                    )
+                }.isSuccess
+                if (created) {
+                    ensureContentChunksFts5Triggers(db)
+                }
+            } else if (isVirtualTableUsingModule(db, "content_chunks_fts", "fts5")) {
+                ensureContentChunksFts5Triggers(db)
+            }
+
+            val metaUsable = isFtsTableQueryable(db, "documents_metadata_fts")
+            if (!metaUsable) {
+                dropFtsTriggersAndTable(db, "documents_metadata_fts", "documents")
+                val createdMeta = runCatching {
+                    db.execSQL(
+                        """
+                        CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
+                            title,
+                            author,
+                            relative_path,
+                            content='documents',
+                            content_rowid='id',
+                            tokenize='unicode61 remove_diacritics 2'
+                        );
+                        """.trimIndent(),
+                    )
+                }.isSuccess || runCatching {
+                    db.execSQL(
+                        """
+                        CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
+                            title,
+                            author,
+                            relative_path,
+                            content='documents',
+                            content_rowid='id',
+                            tokenize='unicode61'
+                        );
+                        """.trimIndent(),
+                    )
+                }.isSuccess
+                if (createdMeta) {
+                    ensureDocumentsMetaFts5Triggers(db)
+                }
+            } else if (isVirtualTableUsingModule(db, "documents_metadata_fts", "fts5")) {
+                ensureDocumentsMetaFts5Triggers(db)
+            }
+            return
+        }
+
+        // Android SQLite build without FTS5: sanitize any Windows FTS5 tables/triggers and use FTS4.
+        val contentFts4Usable = !isVirtualTableUsingModule(db, "content_chunks_fts", "fts5") &&
+            isFtsTableQueryable(db, "content_chunks_fts") &&
+            !hasFts5SyntaxTrigger(db, "content_chunks_fts", "content_chunks")
+        if (!contentFts4Usable) {
+            dropFtsTriggersAndTable(db, "content_chunks_fts", "content_chunks")
+            val createdFts4 = runCatching {
                 db.execSQL(
                     """
-                    CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
-                        title,
-                        author,
-                        relative_path,
-                        content='documents',
-                        content_rowid='id',
-                        tokenize='unicode61 remove_diacritics 2'
+                    CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts4(
+                        chunk_text,
+                        content="content_chunks",
+                        tokenize=unicode61
                     );
                     """.trimIndent(),
                 )
             }.isSuccess || runCatching {
                 db.execSQL(
                     """
-                    CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
-                        title,
-                        author,
-                        relative_path,
-                        content='documents',
-                        content_rowid='id',
-                        tokenize='unicode61'
+                    CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts4(
+                        chunk_text,
+                        content="content_chunks"
                     );
                     """.trimIndent(),
                 )
             }.isSuccess
-
-            if (createdMeta) {
-                runCatching {
-                    db.execSQL(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ai AFTER INSERT ON documents BEGIN
-                            INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
-                            VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
-                        END;
-                        """.trimIndent(),
-                    )
-                    db.execSQL(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ad AFTER DELETE ON documents BEGIN
-                            INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
-                            VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
-                        END;
-                        """.trimIndent(),
-                    )
-                    db.execSQL(
-                        """
-                        CREATE TRIGGER IF NOT EXISTS trg_documents_meta_au AFTER UPDATE ON documents BEGIN
-                            INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
-                            VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
-                            INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
-                            VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
-                        END;
-                        """.trimIndent(),
-                    )
-                }
+            if (createdFts4) {
+                ensureContentChunksFts4Triggers(db)
             }
+        } else {
+            ensureContentChunksFts4Triggers(db)
+        }
+
+        val metaFts4Usable = !isVirtualTableUsingModule(db, "documents_metadata_fts", "fts5") &&
+            isFtsTableQueryable(db, "documents_metadata_fts") &&
+            !hasFts5SyntaxTrigger(db, "documents_metadata_fts", "documents")
+        if (!metaFts4Usable) {
+            dropFtsTriggersAndTable(db, "documents_metadata_fts", "documents")
+            val createdMetaFts4 = runCatching {
+                db.execSQL(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts4(
+                        title,
+                        author,
+                        relative_path,
+                        content="documents",
+                        tokenize=unicode61
+                    );
+                    """.trimIndent(),
+                )
+            }.isSuccess || runCatching {
+                db.execSQL(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts4(
+                        title,
+                        author,
+                        relative_path,
+                        content="documents"
+                    );
+                    """.trimIndent(),
+                )
+            }.isSuccess
+            if (createdMetaFts4) {
+                ensureDocumentsMetaFts4Triggers(db)
+            }
+        } else {
+            ensureDocumentsMetaFts4Triggers(db)
         }
     }
 
     fun rebuildFtsIndexes(db: SQLiteDatabase) {
         ensureFtsTablesAndTriggers(db)
-        val contentFtsInSync = runCatching {
-            val chunkCount = db.rawQuery("SELECT COUNT(*) FROM content_chunks", null).use { cur ->
-                if (cur.moveToFirst()) cur.getLong(0) else 0L
-            }
-            val ftsDocCount = db.rawQuery("SELECT COUNT(*) FROM content_chunks_fts_docsize", null).use { cur ->
-                if (cur.moveToFirst()) cur.getLong(0) else -1L
-            }
-            chunkCount == ftsDocCount
-        }.getOrDefault(false)
-        if (!contentFtsInSync) {
-            runCatching {
-                db.execSQL("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES ('rebuild');")
+        val contentFtsUsable = isFtsTableQueryable(db, "content_chunks_fts")
+        if (contentFtsUsable) {
+            val contentFtsInSync = runCatching {
+                val chunkCount = db.rawQuery("SELECT COUNT(*) FROM content_chunks", null).use { cur ->
+                    if (cur.moveToFirst()) cur.getLong(0) else 0L
+                }
+                val ftsDocCount = db.rawQuery("SELECT COUNT(*) FROM content_chunks_fts_docsize", null).use { cur ->
+                    if (cur.moveToFirst()) cur.getLong(0) else -1L
+                }
+                chunkCount == ftsDocCount
+            }.getOrDefault(false)
+            if (!contentFtsInSync) {
+                runCatching {
+                    db.execSQL("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES ('rebuild');")
+                }
             }
         }
 
-        val metaFtsInSync = runCatching {
-            val docCount = db.rawQuery("SELECT COUNT(*) FROM documents", null).use { cur ->
-                if (cur.moveToFirst()) cur.getLong(0) else 0L
-            }
-            val metaDocCount = db.rawQuery("SELECT COUNT(*) FROM documents_metadata_fts_docsize", null).use { cur ->
-                if (cur.moveToFirst()) cur.getLong(0) else -1L
-            }
-            docCount == metaDocCount
-        }.getOrDefault(false)
-        if (!metaFtsInSync) {
-            runCatching {
-                db.execSQL("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES ('rebuild');")
+        val metaFtsUsable = isFtsTableQueryable(db, "documents_metadata_fts")
+        if (metaFtsUsable) {
+            val metaFtsInSync = runCatching {
+                val docCount = db.rawQuery("SELECT COUNT(*) FROM documents", null).use { cur ->
+                    if (cur.moveToFirst()) cur.getLong(0) else 0L
+                }
+                val metaDocCount = db.rawQuery("SELECT COUNT(*) FROM documents_metadata_fts_docsize", null).use { cur ->
+                    if (cur.moveToFirst()) cur.getLong(0) else -1L
+                }
+                docCount == metaDocCount
+            }.getOrDefault(false)
+            if (!metaFtsInSync) {
+                runCatching {
+                    db.execSQL("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES ('rebuild');")
+                }
             }
         }
     }
@@ -1781,13 +2161,22 @@ class OcrCheckpointRepository(
         val seenKeys = mutableSetOf<String>()
         val likeArg = "%$cleaned%"
 
-        // 1. Try FTS5 full-text search first (fast for imported Windows libraries)
+        // 1. Try FTS (FTS5 or FTS4 fallback) full-text search first
+        val fts5Ok = isFts5Supported(db)
+        val contentIsFts5 = isVirtualTableUsingModule(db, "content_chunks_fts", "fts5")
+        val contentCanRunFts = !(contentIsFts5 && !fts5Ok)
+        val contentOrderClause = if (contentIsFts5) {
+            "ORDER BY rank, CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END"
+        } else {
+            "ORDER BY CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END, COALESCE(p.page_number, 1) ASC"
+        }
+
         val ftsTokens = cleaned
             .split(Regex("\\s+"))
             .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "") }
             .filter { it.length >= 2 }
         var ftsSucceeded = false
-        if (ftsTokens.isNotEmpty()) {
+        if (ftsTokens.isNotEmpty() && contentCanRunFts) {
             val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
             ftsSucceeded = runCatching {
                 db.rawQuery(
@@ -1801,7 +2190,7 @@ class OcrCheckpointRepository(
                     LEFT JOIN pages p ON p.id = c.page_id
                     LEFT JOIN chapters ch ON ch.id = c.chapter_id
                     WHERE content_chunks_fts MATCH ?
-                    ORDER BY rank, CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END
+                    $contentOrderClause
                     LIMIT ?
                     """.trimIndent(),
                     arrayOf(ftsMatch, limit.toString()),
@@ -1813,7 +2202,7 @@ class OcrCheckpointRepository(
             }.isSuccess
         }
 
-        // 2. Substring LIKE fallback ONLY when FTS5 returned 0 hits (avoids full-table scans on Helio G99)
+        // 2. Substring LIKE fallback ONLY when FTS returned 0 hits or is unavailable
         if (results.isEmpty() || !ftsSucceeded) {
             if (results.size < limit) {
                 runCatching {
@@ -1865,10 +2254,13 @@ class OcrCheckpointRepository(
             }
         }
 
-        // 4. Layer B Metadata match (FTS5 first, LIKE fallback on small documents table)
+        // 4. Layer B Metadata match (FTS5/FTS4 first, LIKE fallback on small documents table)
         if (results.size < limit) {
             var metaFtsAdded = false
-            if (ftsTokens.isNotEmpty()) {
+            val metaIsFts5 = isVirtualTableUsingModule(db, "documents_metadata_fts", "fts5")
+            val metaCanRunFts = !(metaIsFts5 && !fts5Ok)
+            val metaOrderClause = if (metaIsFts5) "ORDER BY rank" else "ORDER BY d.id DESC"
+            if (ftsTokens.isNotEmpty() && metaCanRunFts) {
                 val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
                 runCatching {
                     db.rawQuery(
@@ -1878,7 +2270,7 @@ class OcrCheckpointRepository(
                         FROM documents_metadata_fts m
                         JOIN documents d ON d.id = m.rowid
                         WHERE documents_metadata_fts MATCH ?
-                        ORDER BY rank
+                        $metaOrderClause
                         LIMIT ?
                         """.trimIndent(),
                         arrayOf(ftsMatch, (limit - results.size).toString()),

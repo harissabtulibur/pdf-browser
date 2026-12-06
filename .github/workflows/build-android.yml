@@ -301,6 +301,7 @@ jobs:
           grep -q "ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION" android/app/src/main/java/com/uol/library/MainActivity.kt
           grep -q "recoverInterruptedOcrJobs" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
           grep -q "markRemainingJobsCancelled" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
+          grep -q "sanitizeUnsupportedFtsIfNeeded" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
           grep -q "relinkDocuments" android/app/src/main/java/com/uol/library/data/UolBackupImporter.kt
 
           if grep -q 'signingConfigs.getByName("debug")' android/app/build.gradle.kts; then
