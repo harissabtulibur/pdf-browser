@@ -22,6 +22,7 @@ import {
   ActivityEvent,
   AppSettings,
   BookmarkItem,
+  DatabaseProfileInfo,
   DesktopRuntimeInfo,
   DocumentErrorItem,
   ExportFormat,
@@ -250,6 +251,8 @@ export function useLibraryState() {
   );
   const [desktopAuthors, setDesktopAuthors] = useState<string[]>([]);
   const [runtimeInfo, setRuntimeInfo] = useState<DesktopRuntimeInfo | null>(null);
+  const [databaseProfiles, setDatabaseProfiles] = useState<DatabaseProfileInfo[]>([]);
+  const [activeDatabaseId, setActiveDatabaseId] = useState<string>('default');
   const [activities, setActivities] = useState<ActivityEvent[]>(
     isDesktopMode ? [] : DEMO_ACTIVITIES,
   );
@@ -331,6 +334,7 @@ export function useLibraryState() {
         lastOpenedRes,
         readerCfgRes,
         rtInfoRes,
+        profilesRes,
       ] = await Promise.allSettled([
         libraryBackendService.getDocuments({ limit: 50000, include_missing: true }),
         libraryBackendService.getIndexingProgress(),
@@ -345,6 +349,7 @@ export function useLibraryState() {
         libraryBackendService.getLastOpenedDocument(),
         libraryBackendService.getReaderSettings(),
         libraryBackendService.getRuntimeInfo(),
+        libraryBackendService.listDatabaseProfiles(),
       ]);
 
       if (statsResult) {
@@ -383,6 +388,13 @@ export function useLibraryState() {
       }
       if (rtInfoRes.status === 'fulfilled') {
         setRuntimeInfo(rtInfoRes.value);
+        if (rtInfoRes.value?.activeProfileId) {
+          setActiveDatabaseId(rtInfoRes.value.activeProfileId);
+        }
+      }
+      if (profilesRes.status === 'fulfilled' && profilesRes.value) {
+        setDatabaseProfiles(profilesRes.value.profiles);
+        setActiveDatabaseId(profilesRes.value.activeId);
       }
 
       const rtInfo = rtInfoRes.status === 'fulfilled' ? rtInfoRes.value : null;
@@ -391,7 +403,7 @@ export function useLibraryState() {
 
       setSettingsState((prev) => ({
         ...prev,
-        libraryRootPath: statsResult?.stats.active_library_root || prev.libraryRootPath,
+        libraryRootPath: statsResult?.stats.active_library_root ?? '',
         databasePath: rtInfo?.dbPath || prev.databasePath,
         ...(readerCfgScope
           ? {
@@ -1073,7 +1085,11 @@ export function useLibraryState() {
     if (!isDesktopMode) return localDoc;
     try {
       const detailed = await libraryBackendService.getDocumentDetails(docId);
-      setDocuments((prev) => prev.map((d) => (d.id === docId ? detailed : d)));
+      setDocuments((prev) =>
+        prev.some((d) => d.id === docId)
+          ? prev.map((d) => (d.id === docId ? detailed : d))
+          : [detailed, ...prev],
+      );
       return detailed;
     } catch (err) {
       setBackendError(err instanceof Error ? err.message : String(err));
@@ -1963,9 +1979,222 @@ export function useLibraryState() {
     return cap;
   };
 
+  const clearInMemoryLibraryState = useCallback(() => {
+    setBookmarks([]);
+    setNotes([]);
+    setHistory([]);
+    setDesktopLastOpened(null);
+    setSearchHistory([]);
+    setDesktopAuthors([]);
+    setDocuments([]);
+    setFolders([]);
+    setDesktopStats(null);
+    setDesktopValidationReport(null);
+    setSettingsState((prev) => ({ ...prev, libraryRootPath: '' }));
+    setIndexingProgress({
+      state: 'idle',
+      phase: 'idle',
+      totalFiles: 0,
+      totalPdf: 0,
+      totalEpub: 0,
+      processedFiles: 0,
+      succeeded: 0,
+      partial: 0,
+      failed: 0,
+      unindexed: 0,
+      skipped: 0,
+      ocrTotalPages: 0,
+      ocrProcessedPages: 0,
+      ocrSucceededPages: 0,
+      ocrFailedPages: 0,
+      ocrPendingDocuments: 0,
+      currentDocument: '',
+      currentPage: 0,
+      progressPercent: 0,
+      elapsedSeconds: 0,
+      duplicateCount: 0,
+      newCount: 0,
+      changedCount: 0,
+      missingCount: 0,
+      errors: [],
+    });
+  }, []);
+
+  const switchDatabaseProfile = useCallback(
+    async (profileId: string): Promise<{ ok: boolean; message: string }> => {
+      if (!isDesktopMode) {
+        return {
+          ok: false,
+          message: 'Multi-database SQLite tersedia pada aplikasi desktop Windows atau Android.',
+        };
+      }
+      try {
+        setBackendError(null);
+        const res = await libraryBackendService.switchDatabaseProfile(profileId);
+        setDatabaseProfiles(res.profiles);
+        setActiveDatabaseId(res.activeId);
+        clearInMemoryLibraryState();
+        await refreshDesktopLibrary();
+        const activeName =
+          res.activeProfile?.name ??
+          res.profiles.find((p) => p.id === res.activeId)?.name ??
+          profileId;
+        logActivity('index', `Beralih ke database aktif: ${activeName}.`);
+        return { ok: true, message: `Berhasil beralih ke database "${activeName}".` };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setBackendError(msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [isDesktopMode, clearInMemoryLibraryState, refreshDesktopLibrary],
+  );
+
+  const createEmptyDatabaseProfile = useCallback(
+    async (
+      customName?: string,
+    ): Promise<{ ok: boolean; message: string; profile?: DatabaseProfileInfo }> => {
+      if (!isDesktopMode) {
+        return {
+          ok: false,
+          message: 'Pembuatan database SQLite baru tersedia pada aplikasi desktop Windows atau Android.',
+        };
+      }
+      try {
+        setBackendError(null);
+        const res = await libraryBackendService.createAndSwitchDatabase(customName);
+        setDatabaseProfiles(res.profiles);
+        setActiveDatabaseId(res.activeId);
+        clearInMemoryLibraryState();
+        await refreshDesktopLibrary();
+        const created =
+          res.activeProfile ?? res.profiles.find((p) => p.id === res.activeId);
+        logActivity(
+          'index',
+          `Membuat dan mengaktifkan database baru: ${created?.name ?? 'Database Baru'}.`,
+        );
+        return {
+          ok: true,
+          message: `Database baru "${created?.name ?? 'Database Baru'}" aktif dan siap dipindai atau diimpor.`,
+          profile: created,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setBackendError(msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [isDesktopMode, clearInMemoryLibraryState, refreshDesktopLibrary],
+  );
+
+  const createDatabaseAndScanFolder = useCallback(
+    async (customName?: string): Promise<{ ok: boolean; message: string }> => {
+      if (!isDesktopMode) {
+        return {
+          ok: false,
+          message: 'Pemindaian folder ke database baru tersedia pada aplikasi desktop Windows atau Android.',
+        };
+      }
+      try {
+        setBackendError(null);
+        const chosen = await libraryBackendService.selectFolder(
+          'Pilih Folder Koleksi untuk Database Baru',
+        );
+        if (!chosen) {
+          return { ok: false, message: 'Pemilihan folder dibatalkan.' };
+        }
+        const folderBase = chosen.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+        const targetName = (customName ?? '').trim() || folderBase || undefined;
+
+        const res = await libraryBackendService.createAndSwitchDatabase(targetName);
+        setDatabaseProfiles(res.profiles);
+        setActiveDatabaseId(res.activeId);
+        clearInMemoryLibraryState();
+        setSettingsState((prev) => ({ ...prev, libraryRootPath: chosen }));
+
+        const diff = await libraryBackendService.scanFolder(chosen);
+        const activeName =
+          res.activeProfile?.name ??
+          res.profiles.find((p) => p.id === res.activeId)?.name ??
+          'Database Baru';
+        logActivity(
+          'index',
+          `Membuat DB "${activeName}" & memindai ${chosen}: ${diff.total_files} berkas (${diff.new_count} baru).`,
+        );
+        const snap = await libraryBackendService.startIndexing(chosen);
+        setIndexingProgress(snap);
+        await refreshDesktopLibrary();
+        return {
+          ok: true,
+          message: `Database baru "${activeName}" dibuat & memindai ${diff.total_files} berkas dari ${chosen}.`,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setBackendError(msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [isDesktopMode, clearInMemoryLibraryState, refreshDesktopLibrary],
+  );
+
+  const renameDatabaseProfile = useCallback(
+    async (profileId: string, name: string): Promise<{ ok: boolean; message: string }> => {
+      if (!isDesktopMode) {
+        return { ok: false, message: 'Fitur ini tersedia pada aplikasi desktop Windows atau Android.' };
+      }
+      try {
+        setBackendError(null);
+        const res = await libraryBackendService.renameDatabaseProfile(profileId, name);
+        setDatabaseProfiles(res.profiles);
+        await refreshDesktopLibrary();
+        return { ok: true, message: `Nama database diperbarui menjadi "${name.trim()}".` };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setBackendError(msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [isDesktopMode, refreshDesktopLibrary],
+  );
+
+  const deleteDatabaseProfile = useCallback(
+    async (profileId: string): Promise<{ ok: boolean; message: string }> => {
+      if (!isDesktopMode) {
+        return { ok: false, message: 'Fitur ini tersedia pada aplikasi desktop Windows atau Android.' };
+      }
+      try {
+        setBackendError(null);
+        const res = await libraryBackendService.deleteDatabaseProfile(profileId);
+        setDatabaseProfiles(res.profiles);
+        setActiveDatabaseId(res.activeId);
+        if (res.activeChanged) {
+          clearInMemoryLibraryState();
+        }
+        await refreshDesktopLibrary();
+        logActivity('index', 'Menghapus profil database terpisah (berkas PDF/EPUB asli di disk tetap aman).');
+        return {
+          ok: true,
+          message: 'Database terpisah berhasil dihapus. Berkas PDF/EPUB asli di disk tetap aman.',
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setBackendError(msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [isDesktopMode, clearInMemoryLibraryState, refreshDesktopLibrary],
+  );
+
   return {
     isDesktopMode,
     runtimeInfo,
+    databaseProfiles,
+    activeDatabaseId,
+    switchDatabaseProfile,
+    createEmptyDatabaseProfile,
+    createDatabaseAndScanFolder,
+    renameDatabaseProfile,
+    deleteDatabaseProfile,
     desktopStats,
     ocrCapabilities,
     refreshOcrCapabilities,

@@ -34,6 +34,7 @@ interface ImportLibraryPageProps {
   onPollImportProgress: () => Promise<ImportProgressSnapshot>;
   onCancelDesktopImport: () => Promise<ImportProgressSnapshot>;
   onRefreshLibrary: () => Promise<void>;
+  onCreateEmptyDatabase?: (customName?: string) => Promise<{ ok: boolean; message: string }>;
   onImportValidated: (summary: string) => void;
 }
 
@@ -49,12 +50,15 @@ export function ImportLibraryPage({
   onPollImportProgress,
   onCancelDesktopImport,
   onRefreshLibrary,
+  onCreateEmptyDatabase,
   onImportValidated,
 }: ImportLibraryPageProps) {
   const [selectedPackagePath, setSelectedPackagePath] = useState<string>('');
   const [validation, setValidation] = useState<ImportValidationResult | null>(null);
   const [isValidating, setIsValidating] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>('new_library');
+  const [saveAsSeparateDb, setSaveAsSeparateDb] = useState(false);
+  const [separateDbName, setSeparateDbName] = useState('');
   const [targetDocumentsDir, setTargetDocumentsDir] = useState<string>(activeLibraryRoot || '');
   const [importProgress, setImportProgress] = useState<ImportProgressSnapshot | null>(null);
   const [demoActivated, setDemoActivated] = useState(false);
@@ -149,6 +153,13 @@ export function ImportLibraryPage({
     }
 
     try {
+      if (saveAsSeparateDb && importMode === 'new_library' && onCreateEmptyDatabase) {
+        const dbCreateRes = await onCreateEmptyDatabase(separateDbName);
+        if (!dbCreateRes.ok) {
+          setErrorMsg(dbCreateRes.message);
+          return;
+        }
+      }
       const snap = await onStartDesktopImport({
         packagePath: selectedPackagePath,
         mode: importMode,
@@ -545,7 +556,10 @@ export function ImportLibraryPage({
                 <button
                   type="button"
                   disabled={isImporting}
-                  onClick={() => setImportMode('merge')}
+                  onClick={() => {
+                    setImportMode('merge');
+                    setSaveAsSeparateDb(false);
+                  }}
                   className={`rounded-md border p-3.5 text-left text-xs ${
                     importMode === 'merge'
                       ? 'border-slate-900 bg-slate-50 dark:border-slate-100 dark:bg-slate-800/60'
@@ -561,6 +575,32 @@ export function ImportLibraryPage({
                   </p>
                 </button>
               </div>
+
+              {isDesktopMode && importMode === 'new_library' && onCreateEmptyDatabase && (
+                <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
+                  <label className="inline-flex items-center gap-2 font-medium text-slate-800 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={saveAsSeparateDb}
+                      disabled={isImporting}
+                      onChange={(e) => setSaveAsSeparateDb(e.target.checked)}
+                    />
+                    <span>
+                      Simpan sebagai Database Baru (Terpisah) — database lama tidak ditimpa/diubah
+                    </span>
+                  </label>
+                  {saveAsSeparateDb && (
+                    <input
+                      type="text"
+                      value={separateDbName}
+                      disabled={isImporting}
+                      onChange={(e) => setSeparateDbName(e.target.value)}
+                      placeholder="Nama database baru (opsional, contoh: Koleksi Cadangan 2)"
+                      className="w-full rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                  )}
+                </div>
+              )}
 
               {isDesktopMode && (
                 <div className="space-y-1.5">

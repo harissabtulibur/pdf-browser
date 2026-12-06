@@ -5,8 +5,19 @@ const invoke = (action: string, params: Record<string, unknown> = {}) =>
 
 contextBridge.exposeInMainWorld('uolDesktop', {
   isDesktop: true,
-  getRuntimeInfo: (): Promise<{ appVersion: string; userDataPath: string; dbPath: string }> =>
-    ipcRenderer.invoke('app:getRuntimeInfo'),
+  getRuntimeInfo: (): Promise<{
+    appVersion: string;
+    userDataPath: string;
+    dbPath: string;
+    activeProfileId?: string;
+    activeProfileName?: string;
+  }> => ipcRenderer.invoke('app:getRuntimeInfo'),
+  listDatabaseProfiles: () => ipcRenderer.invoke('db:listProfiles'),
+  createAndSwitchDatabase: (name?: string) => ipcRenderer.invoke('db:createAndSwitch', name),
+  switchDatabaseProfile: (profileId: string) => ipcRenderer.invoke('db:switchProfile', profileId),
+  renameDatabaseProfile: (profileId: string, name: string) =>
+    ipcRenderer.invoke('db:renameProfile', { profileId, name }),
+  deleteDatabaseProfile: (profileId: string) => ipcRenderer.invoke('db:deleteProfile', profileId),
   selectFolder: (title?: string): Promise<string | null> =>
     ipcRenderer.invoke('dialog:selectFolder', title),
   selectDocumentFile: (): Promise<string | null> =>
@@ -85,6 +96,8 @@ contextBridge.exposeInMainWorld('uolDesktop', {
   getValidationReport: () => invoke('get_validation_report'),
   exportUnindexedCsv: () => invoke('export_unindexed_csv'),
   search: (queryPayload: Record<string, unknown>) => invoke('search', queryPayload),
+  searchMultiDatabase: (queryPayload: Record<string, unknown>) =>
+    ipcRenderer.invoke('db:searchMulti', queryPayload),
   getSearchFacets: () => invoke('get_search_facets'),
   getSearchHistory: (limit = 15) => invoke('get_search_history', { limit }),
   recordSearchHistory: (query: string, resultCount: number) =>

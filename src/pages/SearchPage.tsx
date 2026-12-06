@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Database,
   ExternalLink,
   FileText,
   FolderOpen,
@@ -23,6 +24,7 @@ import { getMatchTypeMeta, isDocumentIndexed } from '../services/formatters';
 import { libraryBackendService } from '../services/libraryBackendService';
 import { runDemoSearchPayload } from '../services/searchService';
 import {
+  DatabaseProfileInfo,
   ExternalPdfOpenResult,
   FolderNode,
   IndexingProgressSnapshot,
@@ -39,6 +41,8 @@ import {
 
 interface SearchPageProps {
   isDesktopMode: boolean;
+  databaseProfiles?: DatabaseProfileInfo[];
+  activeDatabaseId?: string;
   documents: LibraryDocument[];
   folders: FolderNode[];
   authors: string[];
@@ -52,14 +56,15 @@ interface SearchPageProps {
   onOpenReader: (target: ReaderTarget) => void;
   onOpenPdfAtPage?: (target: {
     documentId: string;
+    databaseId?: string;
     pageNumber?: number;
     absolutePath?: string | null;
     fileExistsOnDisk?: boolean;
   }) => Promise<ExternalPdfOpenResult>;
-  onOpenWithDefaultReader?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
-  onOpenWithSystemPicker?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
-  onRevealInFolder?: (doc: LibraryDocument) => Promise<{ ok: boolean; message: string }>;
-  onRelocateDocument: (docId: string) => Promise<{ ok: boolean; message: string }>;
+  onOpenWithDefaultReader?: (doc: LibraryDocument, databaseId?: string) => Promise<{ ok: boolean; message: string }>;
+  onOpenWithSystemPicker?: (doc: LibraryDocument, databaseId?: string) => Promise<{ ok: boolean; message: string }>;
+  onRevealInFolder?: (doc: LibraryDocument, databaseId?: string) => Promise<{ ok: boolean; message: string }>;
+  onRelocateDocument: (docId: string, databaseId?: string) => Promise<{ ok: boolean; message: string }>;
   onNavigate?: (nav: NavSection) => void;
 }
 
@@ -74,6 +79,8 @@ const SUGGESTIONS = [
 
 export function SearchPage({
   isDesktopMode,
+  databaseProfiles = [],
+  activeDatabaseId = 'default',
   documents,
   folders,
   authors,
@@ -99,6 +106,7 @@ export function SearchPage({
   const [folderPath, setFolderPath] = useState('');
   const [author, setAuthor] = useState('');
   const [includeMissing, setIncludeMissing] = useState(false);
+  const [searchAllDatabases, setSearchAllDatabases] = useState(true);
   const [sortBy, setSortBy] = useState<SearchSortBy>('relevance');
   const [pageSize, setPageSize] = useState<number>(20);
   const [page, setPage] = useState(1);
@@ -110,11 +118,14 @@ export function SearchPage({
   const [openingExternalId, setOpeningExternalId] = useState<string | null>(null);
   const [externalPdfNotice, setExternalPdfNotice] = useState<{
     documentId: string;
+    databaseId?: string;
     title: string;
     result: ExternalPdfOpenResult;
   } | null>(null);
 
   const requestSeqRef = useRef(0);
+  const hasMultipleDatabases = isDesktopMode && databaseProfiles.length > 1;
+  const effectiveMultiDb = hasMultipleDatabases && searchAllDatabases;
 
   // Debounce query changes (280 ms) to prevent heavy repeated queries per keystroke
   useEffect(() => {
@@ -133,9 +144,20 @@ export function SearchPage({
       folderPath,
       author,
       includeMissing,
+      searchAllDatabases: effectiveMultiDb,
       sortBy,
     }),
-    [debouncedQuery, format, status, indexFilter, folderPath, author, includeMissing, sortBy],
+    [
+      debouncedQuery,
+      format,
+      status,
+      indexFilter,
+      folderPath,
+      author,
+      includeMissing,
+      effectiveMultiDb,
+      sortBy,
+    ],
   );
 
   const hasActiveFilters =
@@ -233,8 +255,8 @@ export function SearchPage({
   const isIndexingActive =
     indexingProgress.state === 'running' || indexingProgress.state === 'paused';
 
-  const handleRelocate = async (docId: string) => {
-    const res = await onRelocateDocument(docId);
+  const handleRelocate = async (docId: string, databaseId?: string) => {
+    const res = await onRelocateDocument(docId, databaseId);
     setActionFeedback(res.message);
     window.setTimeout(() => setActionFeedback(null), 4000);
   };
@@ -323,9 +345,10 @@ export function SearchPage({
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => {
+                onClick={() => {
                 onOpenReader({
                   documentId: externalPdfNotice.documentId,
+                  databaseId: externalPdfNotice.databaseId,
                   pageNumber: externalPdfNotice.result.targetPage,
                   highlightQuery: initialQuery,
                   skipResumePrompt: true,
@@ -349,6 +372,44 @@ export function SearchPage({
 
       {/* Combined Filters & Sort Toolbar */}
       <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+        {hasMultipleDatabases && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <Database className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+              <span className="font-medium">Cakupan Database Pencarian:</span>
+            </div>
+            <div className="flex items-center rounded-md bg-slate-100 p-0.5 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchAllDatabases(true);
+                  setPage(1);
+                }}
+                className={`rounded-sm px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  searchAllDatabases
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Semua Database ({databaseProfiles.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchAllDatabases(false);
+                  setPage(1);
+                }}
+                className={`rounded-sm px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  !searchAllDatabases
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Database Aktif Saja
+              </button>
+            </div>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             {/* Format Segmented Control */}
@@ -573,7 +634,7 @@ export function SearchPage({
             Tabel indeks SQLite FTS5 belum selesai diinisialisasi. Buka Dashboard untuk memindai folder perpustakaan.
           </p>
         </div>
-      ) : activeResponse?.status === 'empty_library' || documents.length === 0 ? (
+      ) : activeResponse?.status === 'empty_library' || (!isDesktopMode && documents.length === 0) ? (
         <div className="rounded-lg border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
           <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             Belum ada dokumen dalam library
@@ -656,6 +717,9 @@ export function SearchPage({
                     Konten: {activeResponse.contentMatchCount} · OCR:{' '}
                     {activeResponse.ocrMatchCount} · Metadata Fallback:{' '}
                     {activeResponse.metadataMatchCount}
+                    {(activeResponse.searchedDatabaseCount ?? 1) > 1
+                      ? ` · ${activeResponse.searchedDatabaseCount} database`
+                      : ''}
                   </span>
                 </>
               )}
@@ -699,6 +763,16 @@ export function SearchPage({
                         <span className="font-semibold text-slate-700 dark:text-slate-300">
                           {item.format}
                         </span>
+                        {item.databaseName && effectiveMultiDb && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
+                              <Database className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>{item.databaseName}</span>
+                              {item.databaseId === activeDatabaseId ? ' (Aktif)' : ''}
+                            </span>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span className={`inline-flex items-center gap-1 font-semibold ${matchColor}`}>
                           {item.matchType === 'OCR' ? (
@@ -817,6 +891,7 @@ export function SearchPage({
                         onClick={() =>
                           onOpenReader({
                             documentId: item.documentId,
+                            databaseId: item.databaseId,
                             pageNumber: item.isFallbackMatch
                               ? item.format === 'PDF'
                                 ? 1
@@ -855,6 +930,7 @@ export function SearchPage({
                             setOpeningExternalId(item.id);
                             void onOpenPdfAtPage({
                               documentId: item.documentId,
+                              databaseId: item.databaseId,
                               pageNumber: targetPdfPage,
                               absolutePath: item.absolutePath,
                               fileExistsOnDisk: item.fileExistsOnDisk,
@@ -864,6 +940,7 @@ export function SearchPage({
                                 if (!res.ok || !res.pageNavigationSupported) {
                                   setExternalPdfNotice({
                                     documentId: item.documentId,
+                                    databaseId: item.databaseId,
                                     title: item.title,
                                     result: res,
                                   });
@@ -893,10 +970,32 @@ export function SearchPage({
                             <button
                               type="button"
                               onClick={() => {
-                                const matchedDoc = documents.find((d) => d.id === item.documentId);
-                                if (matchedDoc) {
-                                  void onOpenWithSystemPicker(matchedDoc);
-                                }
+                                const matchedDoc: LibraryDocument = documents.find(
+                                  (d) =>
+                                    d.id === item.documentId &&
+                                    (!item.databaseId || item.databaseId === activeDatabaseId),
+                                ) ?? {
+                                  id: item.documentId,
+                                  folderId: '',
+                                  folderPath: item.folderPath,
+                                  title: item.title,
+                                  author: item.author,
+                                  format: item.format,
+                                  fileName: item.fileName,
+                                  relativePath: item.relativePath,
+                                  fileHash: '',
+                                  fileSizeBytes: 0,
+                                  totalPages: 0,
+                                  extractedPages: 0,
+                                  totalSections: 0,
+                                  indexingStatus: item.indexingStatus,
+                                  indexingMessage: '',
+                                  indexedAt: null,
+                                  modifiedAt: '',
+                                  isDemo: false,
+                                  absolutePath: item.absolutePath,
+                                };
+                                void onOpenWithSystemPicker(matchedDoc, item.databaseId);
                               }}
                               title="Pilih Aplikasi Pembaca (Open With... path file asli)"
                               className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800"
@@ -909,10 +1008,32 @@ export function SearchPage({
                             <button
                               type="button"
                               onClick={() => {
-                                const matchedDoc = documents.find((d) => d.id === item.documentId);
-                                if (matchedDoc) {
-                                  void onRevealInFolder(matchedDoc);
-                                }
+                                const matchedDoc: LibraryDocument = documents.find(
+                                  (d) =>
+                                    d.id === item.documentId &&
+                                    (!item.databaseId || item.databaseId === activeDatabaseId),
+                                ) ?? {
+                                  id: item.documentId,
+                                  folderId: '',
+                                  folderPath: item.folderPath,
+                                  title: item.title,
+                                  author: item.author,
+                                  format: item.format,
+                                  fileName: item.fileName,
+                                  relativePath: item.relativePath,
+                                  fileHash: '',
+                                  fileSizeBytes: 0,
+                                  totalPages: 0,
+                                  extractedPages: 0,
+                                  totalSections: 0,
+                                  indexingStatus: item.indexingStatus,
+                                  indexingMessage: '',
+                                  indexedAt: null,
+                                  modifiedAt: '',
+                                  isDemo: false,
+                                  absolutePath: item.absolutePath,
+                                };
+                                void onRevealInFolder(matchedDoc, item.databaseId);
                               }}
                               title="Tampilkan lokasi asli file di Explorer"
                               aria-label={`Tampilkan ${item.fileName} di Explorer`}
@@ -928,7 +1049,7 @@ export function SearchPage({
                         <button
                           type="button"
                           onClick={() => {
-                            void handleRelocate(item.documentId);
+                            void handleRelocate(item.documentId, item.databaseId);
                           }}
                           className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-950 dark:text-rose-300 dark:hover:bg-rose-950/40"
                         >

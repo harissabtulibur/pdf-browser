@@ -217,12 +217,15 @@ export interface SearchFilters {
   folderPath: string;
   author: string;
   includeMissing?: boolean;
+  searchAllDatabases?: boolean;
   sortBy: SearchSortBy;
 }
 
 export interface SearchResultItem {
   id: string;
   documentId: string;
+  databaseId?: string;
+  databaseName?: string;
   title: string;
   fileName: string;
   author: string;
@@ -283,6 +286,7 @@ export interface SearchResponsePayload {
   ocrMatchCount: number;
   metadataMatchCount: number;
   hasMetadataFallback: boolean;
+  searchedDatabaseCount?: number;
   queryNormalized: string;
   terms: string[];
   items: SearchResultItem[];
@@ -414,6 +418,7 @@ export interface AppSettings {
 
 export interface ReaderTarget {
   documentId: string;
+  databaseId?: string;
   pageNumber?: number;
   chapterId?: string;
   sectionIdentifier?: string;
@@ -514,10 +519,30 @@ export interface EpubInDocSearchResult {
   matches: EpubInDocMatch[];
 }
 
+export interface DatabaseProfileInfo {
+  id: string;
+  name: string;
+  dbPath: string;
+  fileName: string;
+  sizeBytes: number;
+  isDefault: boolean;
+  createdAt: string;
+  lastOpenedAt: string;
+}
+
+export interface DatabaseProfileListPayload {
+  activeId: string;
+  profiles: DatabaseProfileInfo[];
+  activeProfile?: DatabaseProfileInfo;
+  activeChanged?: boolean;
+}
+
 export interface DesktopRuntimeInfo {
   appVersion: string;
   userDataPath: string;
   dbPath: string;
+  activeProfileId?: string;
+  activeProfileName?: string;
 }
 
 export type ExportFormat = 'folder' | 'zip' | 'uolbackup';

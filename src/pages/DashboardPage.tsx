@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  Database,
   FileUp,
   FolderPlus,
   MoreHorizontal,
@@ -9,6 +10,7 @@ import {
   PackageOpen,
   Pause,
   Play,
+  Plus,
   RotateCw,
   ScanText,
   Search,
@@ -20,6 +22,7 @@ import { formatBytes, formatDateTimeId, isDocumentIndexed } from '../services/fo
 import { BackendLibraryStatistics } from '../services/libraryBackendService';
 import {
   ActivityEvent,
+  DatabaseProfileInfo,
   DesktopRuntimeInfo,
   FolderNode,
   IndexingProgressSnapshot,
@@ -34,6 +37,10 @@ import {
 interface DashboardPageProps {
   isDesktopMode: boolean;
   runtimeInfo?: DesktopRuntimeInfo | null;
+  databaseProfiles?: DatabaseProfileInfo[];
+  activeDatabaseId?: string;
+  onSwitchDatabase?: (profileId: string) => Promise<{ ok: boolean; message: string }>;
+  onCreateDatabaseAndScanFolder?: (customName?: string) => Promise<{ ok: boolean; message: string }>;
   desktopStats: BackendLibraryStatistics | null;
   ocrCapabilities: OcrCapabilities;
   validationReport: ValidationReport;
@@ -63,6 +70,10 @@ interface DashboardPageProps {
 export function DashboardPage({
   isDesktopMode,
   runtimeInfo,
+  databaseProfiles = [],
+  activeDatabaseId = 'default',
+  onSwitchDatabase,
+  onCreateDatabaseAndScanFolder,
   desktopStats,
   ocrCapabilities,
   validationReport,
@@ -94,6 +105,9 @@ export function DashboardPage({
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResettingDb, setIsResettingDb] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [showNewDbScanForm, setShowNewDbScanForm] = useState(false);
+  const [newDbNameInput, setNewDbNameInput] = useState('');
+  const [isSwitchingDb, setIsSwitchingDb] = useState(false);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -155,6 +169,13 @@ export function DashboardPage({
 
   const isRunning = indexingProgress.state === 'running';
   const isPaused = indexingProgress.state === 'paused';
+  const activeProfile =
+    databaseProfiles.find((p) => p.id === activeDatabaseId) ?? databaseProfiles[0] ?? null;
+  const activeDbLabel = activeProfile?.name || runtimeInfo?.activeProfileName || 'Database Utama';
+  const activeDbFileName =
+    activeProfile?.fileName ||
+    (runtimeInfo?.dbPath ? runtimeInfo.dbPath.split(/[\\/]/).pop() : '') ||
+    'library.db';
 
   const metrics = [
     { label: 'Total Dokumen', value: totalDocs.toLocaleString('id-ID'), sub: 'PDF & EPUB' },
@@ -164,7 +185,7 @@ export function DashboardPage({
     { label: 'Menunggu OCR / Sebagian', value: unindexedDocs.toLocaleString('id-ID'), sub: 'Scan / Partial / Terproteksi' },
     { label: 'Dokumen Gagal', value: errorDocs.toLocaleString('id-ID'), sub: 'Gagal dibaca / rusak' },
     { label: 'Total Folder', value: totalFolders.toLocaleString('id-ID'), sub: 'Struktur bertingkat' },
-    { label: 'Ukuran Koleksi', value: formatBytes(totalBytes), sub: `library.db ${formatBytes(dbBytes)}` },
+    { label: 'Ukuran Koleksi', value: formatBytes(totalBytes), sub: `${activeDbFileName} ${formatBytes(dbBytes)}` },
   ];
 
   const reportItems = [
@@ -457,6 +478,111 @@ export function DashboardPage({
             </button>
           </div>
         </div>
+      )}
+
+      {isDesktopMode && (
+        <section
+          aria-label="Pengalih database lokal"
+          className="space-y-3 rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Database className="h-4 w-4 shrink-0 text-slate-600 dark:text-slate-300" />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Database Aktif: {activeDbLabel}
+                  </span>
+                  <span className="font-mono-data text-[11px] text-slate-500 dark:text-slate-400">
+                    ({activeDbFileName}
+                    {databaseProfiles.length > 1 ? ` · ${databaseProfiles.length} DB tersimpan` : ''})
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Pisahkan koleksi folder baru ke database baru agar database lama tidak perlu diperiksa ulang.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {databaseProfiles.length > 0 && onSwitchDatabase && (
+                <select
+                  aria-label="Pilih database aktif"
+                  value={activeDatabaseId}
+                  disabled={isSwitchingDb || isRunning || isPaused}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    if (!nextId || nextId === activeDatabaseId) return;
+                    setIsSwitchingDb(true);
+                    void onSwitchDatabase(nextId).finally(() => setIsSwitchingDb(false));
+                  }}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  {databaseProfiles.map((prof) => (
+                    <option key={prof.id} value={prof.id}>
+                      {prof.name} ({prof.fileName})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {onCreateDatabaseAndScanFolder && (
+                <button
+                  type="button"
+                  disabled={isSwitchingDb || isRunning || isPaused}
+                  onClick={() => setShowNewDbScanForm((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-800 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Scan Folder ke DB Baru</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showNewDbScanForm && onCreateDatabaseAndScanFolder && (
+            <div className="flex flex-col gap-2 border-t border-slate-100 pt-3 dark:border-slate-800 sm:flex-row sm:items-center">
+              <input
+                type="text"
+                value={newDbNameInput}
+                onChange={(e) => setNewDbNameInput(e.target.value)}
+                placeholder="Nama database baru (opsional, contoh: Koleksi Jurnal)"
+                className="flex-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSwitchingDb || isRunning || isPaused}
+                  onClick={() => {
+                    setIsSwitchingDb(true);
+                    void onCreateDatabaseAndScanFolder(newDbNameInput)
+                      .then((res) => {
+                        if (res.ok) {
+                          setNewDbNameInput('');
+                          setShowNewDbScanForm(false);
+                        }
+                      })
+                      .finally(() => setIsSwitchingDb(false));
+                  }}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200"
+                >
+                  {isSwitchingDb ? 'Menyiapkan DB...' : 'Pilih Folder & Mulai Scan'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSwitchingDb}
+                  onClick={() => {
+                    setShowNewDbScanForm(false);
+                    setNewDbNameInput('');
+                  }}
+                  className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Batal
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
       {lastOpenedDocument && onOpenReader && (

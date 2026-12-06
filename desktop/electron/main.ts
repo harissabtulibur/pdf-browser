@@ -2,6 +2,10 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import {
+  getActiveDatabaseProfile,
+  resolveInitialDatabaseProfile,
+} from './dbProfiles';
+import {
   authorizeExternalReaderFile,
   ExternalReaderFileDescriptor,
   registerIpcHandlers,
@@ -11,51 +15,10 @@ import {
 
 let mainWindow: BrowserWindow | null = null;
 let pendingExternalFile: ExternalReaderFileDescriptor | null = null;
-let activeDbPath: string | null = null;
 let quitInProgress = false;
 
 function resolveAndMigrateInitialDbPath(): string {
-  const userDataPath = app.getPath('userData');
-  fs.mkdirSync(userDataPath, { recursive: true });
-  const primaryDbPath = path.join(userDataPath, 'library.db');
-
-  if (!fs.existsSync(primaryDbPath)) {
-    const candidates: string[] = [];
-    const devLegacyPath = path.join(
-      app.getPath('appData'),
-      'universal-offline-library-desktop',
-      'library.db',
-    );
-    if (devLegacyPath !== primaryDbPath) {
-      candidates.push(devLegacyPath);
-    }
-    if (app.isPackaged) {
-      candidates.push(path.join(path.dirname(app.getPath('exe')), 'library.db'));
-    }
-
-    for (const candidate of candidates) {
-      try {
-        if (!fs.existsSync(candidate)) continue;
-        const stat = fs.statSync(candidate);
-        if (!stat.isFile() || stat.size < 4096) continue;
-        fs.copyFileSync(candidate, primaryDbPath);
-        for (const suffix of ['-wal', '-shm']) {
-          if (fs.existsSync(candidate + suffix)) {
-            try {
-              fs.copyFileSync(candidate + suffix, primaryDbPath + suffix);
-            } catch {
-              // Non-fatal if sidecar cannot be copied
-            }
-          }
-        }
-        break;
-      } catch {
-        // Ignore unreadable legacy/portable candidate
-      }
-    }
-  }
-
-  return primaryDbPath;
+  return resolveInitialDatabaseProfile().dbPath;
 }
 
 function extractDocumentArg(argv: string[]): string | null {
@@ -90,8 +53,7 @@ if (initialArgPath) {
 }
 
 function createWindow(): void {
-  const dbPath = activeDbPath ?? resolveAndMigrateInitialDbPath();
-  activeDbPath = dbPath;
+  const dbPath = getActiveDatabaseProfile().dbPath;
   startPythonBackend(dbPath);
   registerIpcHandlers(() => mainWindow, dbPath);
 
@@ -161,8 +123,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
-    activeDbPath = resolveAndMigrateInitialDbPath();
-    registerIpcHandlers(() => mainWindow, activeDbPath);
+    const initialDbPath = resolveAndMigrateInitialDbPath();
+    registerIpcHandlers(() => mainWindow, initialDbPath);
 
     ipcMain.handle('app:consumePendingExternalFile', async () => {
       const current = pendingExternalFile;

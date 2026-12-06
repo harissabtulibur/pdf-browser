@@ -31,6 +31,7 @@ from search import (
     get_search_history,
     record_search_history,
     search_documents,
+    search_multi_database,
 )
 
 
@@ -566,6 +567,77 @@ class Phase3SearchTests(unittest.TestCase):
         reindexed_search = search_documents(self.db, SearchQuery(query='"komunikasi organisasi"'))
         self.assertEqual(reindexed_search["status"], "ok")
         self.assertEqual(reindexed_search["total"], 2)
+
+    def test_21_multi_database_search(self) -> None:
+        lib2 = self.root / "Koleksi_Hukum"
+        lib2.mkdir()
+        pdf2 = lib2 / "Perdata" / "Hukum Kontrak.pdf"
+        pdf2.parent.mkdir(parents=True)
+        pdf2.write_bytes(
+            create_minimal_pdf_bytes(
+                [
+                    "Asas kebebasan berkontrak dalam komunikasi organisasi hukum bisnis modern.",
+                ]
+            )
+        )
+        db2_path = self.root / "library_hukum.db"
+        db2 = LibraryDatabase(db2_path)
+        db2.initialize()
+        fake_fitz = _install_fake_fitz_module(
+            {
+                "Hukum Kontrak.pdf": [
+                    "Asas kebebasan berkontrak dalam komunikasi organisasi hukum bisnis modern."
+                ]
+            }
+        )
+        with patch.dict(sys.modules, {"fitz": fake_fitz}):
+            LibraryIndexer(db2).index_folder(lib2)
+
+        corrupt_db = self.root / "corrupt.db"
+        corrupt_db.write_bytes(b"not a sqlite file")
+
+        profiles = [
+            {"id": "default", "name": "Database Utama", "db_path": str(self.db_path), "is_active": True},
+            {"id": "db_hukum", "name": "Koleksi Hukum", "db_path": str(db2_path), "is_active": False},
+            {"id": "db_corrupt", "name": "Rusak", "db_path": str(corrupt_db), "is_active": False},
+        ]
+
+        res = search_multi_database(
+            self.db,
+            SearchQuery(query='"komunikasi organisasi"'),
+            profiles,
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertGreaterEqual(res["searched_database_count"], 2)
+        db_ids = {item["database_id"] for item in res["items"]}
+        self.assertIn("default", db_ids)
+        self.assertIn("db_hukum", db_ids)
+        self.assertEqual(res["total"], 3)
+
+        # Also test RPC dispatch when active DB is empty while secondary DB has matching documents
+        empty_db_path = self.root / "empty_active.db"
+        empty_db = LibraryDatabase(empty_db_path)
+        empty_db.initialize()
+        indexer = LibraryIndexer(empty_db)
+        manager = LibraryManager(empty_db)
+        rpc_res = handle_command(
+            {
+                "action": "search_multi_db",
+                "requestId": 99,
+                "query": "kebebasan berkontrak",
+                "profiles": [
+                    {"id": "empty_active", "name": "Kosong", "db_path": str(empty_db_path), "is_active": True},
+                    {"id": "db_hukum", "name": "Koleksi Hukum", "db_path": str(db2_path), "is_active": False},
+                ],
+            },
+            empty_db,
+            indexer,
+            manager,
+        )
+        self.assertTrue(rpc_res["ok"])
+        self.assertEqual(rpc_res["data"]["status"], "ok")
+        self.assertEqual(rpc_res["data"]["items"][0]["database_id"], "db_hukum")
+        self.assertEqual(rpc_res["data"]["items"][0]["database_name"], "Koleksi Hukum")
 
 
 if __name__ == "__main__":

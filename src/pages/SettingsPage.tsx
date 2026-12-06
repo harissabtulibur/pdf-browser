@@ -4,14 +4,19 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Database,
+  FolderPlus,
   Monitor,
   Moon,
+  Plus,
   Sun,
   Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
+import { formatBytes } from '../services/formatters';
 import {
   AppSettings,
+  DatabaseProfileInfo,
   DesktopRuntimeInfo,
   OcrCapabilities,
   OcrLanguage,
@@ -27,6 +32,13 @@ interface SettingsPageProps {
   ocrCapabilities: OcrCapabilities;
   isDesktopMode: boolean;
   runtimeInfo?: DesktopRuntimeInfo | null;
+  databaseProfiles?: DatabaseProfileInfo[];
+  activeDatabaseId?: string;
+  onSwitchDatabase?: (profileId: string) => Promise<{ ok: boolean; message: string }>;
+  onCreateEmptyDatabase?: (customName?: string) => Promise<{ ok: boolean; message: string }>;
+  onCreateDatabaseAndScanFolder?: (customName?: string) => Promise<{ ok: boolean; message: string }>;
+  onRenameDatabase?: (profileId: string, name: string) => Promise<{ ok: boolean; message: string }>;
+  onDeleteDatabase?: (profileId: string) => Promise<{ ok: boolean; message: string }>;
   onOpenExportModal?: () => void;
   onRefreshOcrCapabilities?: () => Promise<OcrCapabilities>;
   onRebuildFtsIndex?: () => Promise<{ ok: boolean; message: string }>;
@@ -41,6 +53,13 @@ export function SettingsPage({
   ocrCapabilities,
   isDesktopMode,
   runtimeInfo,
+  databaseProfiles = [],
+  activeDatabaseId = 'default',
+  onSwitchDatabase,
+  onCreateEmptyDatabase,
+  onCreateDatabaseAndScanFolder,
+  onRenameDatabase,
+  onDeleteDatabase,
   onOpenExportModal,
   onRefreshOcrCapabilities,
   onRebuildFtsIndex,
@@ -54,6 +73,11 @@ export function SettingsPage({
   const [showAdvancedIndexing, setShowAdvancedIndexing] = useState(false);
   const [showAdvancedOcr, setShowAdvancedOcr] = useState(false);
   const [showDbMaintenance, setShowDbMaintenance] = useState(false);
+  const [newDbName, setNewDbName] = useState('');
+  const [isDbActionBusy, setIsDbActionBusy] = useState(false);
+  const [renamingDbId, setRenamingDbId] = useState<string | null>(null);
+  const [renameDbValue, setRenameDbValue] = useState('');
+  const [confirmDeleteDbId, setConfirmDeleteDbId] = useState<string | null>(null);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -577,8 +601,16 @@ export function SettingsPage({
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-600 dark:text-slate-400">
-            Berkas: <span className="font-mono-data font-medium text-slate-900 dark:text-slate-100">library.db</span> · Tokenizer:{' '}
-            <span className="font-mono-data font-medium text-slate-900 dark:text-slate-100">unicode61</span>
+            Database aktif:{' '}
+            <span className="font-mono-data font-medium text-slate-900 dark:text-slate-100">
+              {databaseProfiles.find((p) => p.id === activeDatabaseId)?.name ||
+                runtimeInfo?.activeProfileName ||
+                'Database Utama'}
+            </span>{' '}
+            · Tokenizer:{' '}
+            <span className="font-mono-data font-medium text-slate-900 dark:text-slate-100">
+              unicode61
+            </span>
           </div>
           <button
             type="button"
@@ -596,6 +628,207 @@ export function SettingsPage({
             Ekspor Perpustakaan (.uolbackup / Android)
           </button>
         </div>
+
+        {isDesktopMode && (
+          <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <Database className="h-3.5 w-3.5" />
+                <span>Multi-Database Terpisah (Hindari Scan Ulang Database Lama)</span>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {databaseProfiles.length} database tersimpan
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={newDbName}
+                onChange={(e) => setNewDbName(e.target.value)}
+                placeholder="Nama database baru (contoh: Buku Teknik, Arsip 2026)..."
+                className="flex-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+              {onCreateDatabaseAndScanFolder && (
+                <button
+                  type="button"
+                  disabled={isDbActionBusy}
+                  onClick={() => {
+                    setIsDbActionBusy(true);
+                    void onCreateDatabaseAndScanFolder(newDbName)
+                      .then((res) => {
+                        showNotice(res.message);
+                        if (res.ok) setNewDbName('');
+                      })
+                      .finally(() => setIsDbActionBusy(false));
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-slate-200"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  <span>Scan Folder ke DB Baru</span>
+                </button>
+              )}
+              {onCreateEmptyDatabase && (
+                <button
+                  type="button"
+                  disabled={isDbActionBusy}
+                  onClick={() => {
+                    setIsDbActionBusy(true);
+                    void onCreateEmptyDatabase(newDbName)
+                      .then((res) => {
+                        showNotice(res.message);
+                        if (res.ok) setNewDbName('');
+                      })
+                      .finally(() => setIsDbActionBusy(false));
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Buat DB Kosong</span>
+                </button>
+              )}
+            </div>
+
+            {databaseProfiles.length > 0 && (
+              <div className="divide-y divide-slate-100 rounded-md border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                {databaseProfiles.map((prof) => {
+                  const isActive = prof.id === activeDatabaseId;
+                  const isRenaming = renamingDbId === prof.id;
+                  const isConfirmDelete = confirmDeleteDbId === prof.id;
+                  return (
+                    <div key={prof.id} className="space-y-2 p-3 text-xs">
+                      <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {prof.name}
+                            </span>
+                            {isActive && (
+                              <span className="rounded-xs border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                AKTIF
+                              </span>
+                            )}
+                            {prof.isDefault && (
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                Utama
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 break-all font-mono-data text-[11px] text-slate-500 dark:text-slate-400">
+                            {prof.fileName} · {formatBytes(prof.sizeBytes)}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {!isActive && onSwitchDatabase && (
+                            <button
+                              type="button"
+                              disabled={isDbActionBusy}
+                              onClick={() => {
+                                setIsDbActionBusy(true);
+                                void onSwitchDatabase(prof.id)
+                                  .then((res) => showNotice(res.message))
+                                  .finally(() => setIsDbActionBusy(false));
+                              }}
+                              className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950"
+                            >
+                              Gunakan
+                            </button>
+                          )}
+                          {onRenameDatabase && (
+                            <button
+                              type="button"
+                              disabled={isDbActionBusy}
+                              onClick={() => {
+                                setRenamingDbId(isRenaming ? null : prof.id);
+                                setRenameDbValue(prof.name);
+                              }}
+                              className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              Ubah Nama
+                            </button>
+                          )}
+                          {!prof.isDefault && onDeleteDatabase && (
+                            <button
+                              type="button"
+                              disabled={isDbActionBusy}
+                              onClick={() =>
+                                setConfirmDeleteDbId(isConfirmDelete ? null : prof.id)
+                              }
+                              className="rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                            >
+                              Hapus DB
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isRenaming && onRenameDatabase && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={renameDbValue}
+                            onChange={(e) => setRenameDbValue(e.target.value)}
+                            className="flex-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          />
+                          <button
+                            type="button"
+                            disabled={isDbActionBusy}
+                            onClick={() => {
+                              setIsDbActionBusy(true);
+                              void onRenameDatabase(prof.id, renameDbValue)
+                                .then((res) => {
+                                  showNotice(res.message);
+                                  if (res.ok) setRenamingDbId(null);
+                                })
+                                .finally(() => setIsDbActionBusy(false));
+                            }}
+                            className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white dark:bg-slate-100 dark:text-slate-950"
+                          >
+                            Simpan
+                          </button>
+                        </div>
+                      )}
+
+                      {isConfirmDelete && onDeleteDatabase && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 p-2.5 text-[11px] text-rose-900 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
+                          <span>
+                            Hapus file database <strong>{prof.fileName}</strong>? Berkas PDF/EPUB asli di disk tidak akan dihapus.
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isDbActionBusy}
+                              onClick={() => {
+                                setIsDbActionBusy(true);
+                                void onDeleteDatabase(prof.id)
+                                  .then((res) => {
+                                    showNotice(res.message);
+                                    setConfirmDeleteDbId(null);
+                                  })
+                                  .finally(() => setIsDbActionBusy(false));
+                              }}
+                              className="rounded-md bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-700"
+                            >
+                              Ya, Hapus
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteDbId(null)}
+                              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {showDbMaintenance && (
           <div className="space-y-4 border-t border-slate-100 pt-4 dark:border-slate-800">

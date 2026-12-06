@@ -2,6 +2,14 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import {
+  createAndActivateDatabaseProfile,
+  deleteDatabaseProfile,
+  getActiveDatabaseProfile,
+  listDatabaseProfiles,
+  renameDatabaseProfile,
+  switchActiveDatabaseProfile,
+} from '../dbProfiles';
 
 let pythonProc: ChildProcessWithoutNullStreams | null = null;
 let stdoutBuffer = '';
@@ -48,6 +56,7 @@ const ALLOWED_ACTIONS = new Set([
   'get_validation_report',
   'export_unindexed_csv',
   'search',
+  'search_multi_db',
   'get_search_facets',
   'get_search_history',
   'record_search_history',
@@ -322,11 +331,22 @@ function invokePython(payload: Record<string, unknown>): Promise<unknown> {
     }
   }
 
+  const outgoingPayload: Record<string, unknown> = { ...payload };
+  if (action === 'search_multi_db') {
+    const profileList = listDatabaseProfiles();
+    outgoingPayload.profiles = profileList.profiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      db_path: p.dbPath,
+      is_active: p.id === profileList.activeId,
+    }));
+  }
+
   const requestId = ++requestCounter;
   return new Promise((resolve, reject) => {
     pendingRequests.set(requestId, { resolve, reject });
     try {
-      pythonProc!.stdin.write(JSON.stringify({ ...payload, requestId }) + '\n');
+      pythonProc!.stdin.write(JSON.stringify({ ...outgoingPayload, requestId }) + '\n');
     } catch (err) {
       pendingRequests.delete(requestId);
       reject(err instanceof Error ? err : new Error(String(err)));
@@ -337,6 +357,15 @@ function invokePython(payload: Record<string, unknown>): Promise<unknown> {
 function getDialogParentWindow(): BrowserWindow | undefined {
   const win = currentWindowGetter() ?? BrowserWindow.getFocusedWindow();
   return win && !win.isDestroyed() ? win : undefined;
+}
+
+async function switchBackendDatabase(targetDbPath: string): Promise<void> {
+  await stopPythonBackend();
+  authorizedRoots.clear();
+  authorizedFiles.clear();
+  activeDbPath = targetDbPath;
+  startPythonBackend(targetDbPath);
+  await invokePython({ action: 'ping' });
 }
 
 export function registerIpcHandlers(
@@ -350,11 +379,107 @@ export function registerIpcHandlers(
   }
   ipcHandlersRegistered = true;
 
-  ipcMain.handle('app:getRuntimeInfo', async () => ({
-    appVersion: app.getVersion(),
-    userDataPath: app.getPath('userData'),
-    dbPath: activeDbPath ?? dbPath,
-  }));
+  ipcMain.handle('app:getRuntimeInfo', async () => {
+    const activeProfile = getActiveDatabaseProfile();
+    return {
+      appVersion: app.getVersion(),
+      userDataPath: app.getPath('userData'),
+      dbPath: activeDbPath ?? activeProfile.dbPath,
+      activeProfileId: activeProfile.id,
+      activeProfileName: activeProfile.name,
+    };
+  });
+
+  ipcMain.handle('db:listProfiles', async () => {
+    return listDatabaseProfiles();
+  });
+
+  ipcMain.handle('db:createAndSwitch', async (_event, customName?: unknown) => {
+    const nameStr = typeof customName === 'string' ? customName : undefined;
+    const prevProfile = getActiveDatabaseProfile();
+    await stopPythonBackend();
+    try {
+      const created = createAndActivateDatabaseProfile(nameStr);
+      await switchBackendDatabase(created.activeProfile.dbPath);
+      return {
+        ...created.list,
+        activeProfile: created.activeProfile,
+      };
+    } catch (err) {
+      // Restore backend on previous DB if creation or startup fails
+      startPythonBackend(prevProfile.dbPath);
+      throw err;
+    }
+  });
+
+  ipcMain.handle('db:switchProfile', async (_event, profileId: unknown) => {
+    if (typeof profileId !== 'string' || !profileId.trim()) {
+      throw new Error('ID profil database tidak valid.');
+    }
+    const prevProfile = getActiveDatabaseProfile();
+    if (prevProfile.id === profileId.trim() && activeDbPath === prevProfile.dbPath) {
+      return {
+        ...listDatabaseProfiles(),
+        activeProfile: prevProfile,
+      };
+    }
+    await stopPythonBackend();
+    try {
+      const switched = switchActiveDatabaseProfile(profileId.trim());
+      await switchBackendDatabase(switched.activeProfile.dbPath);
+      return {
+        ...switched.list,
+        activeProfile: switched.activeProfile,
+      };
+    } catch (err) {
+      switchActiveDatabaseProfile(prevProfile.id);
+      startPythonBackend(prevProfile.dbPath);
+      throw err;
+    }
+  });
+
+  ipcMain.handle('db:renameProfile', async (_event, params: unknown) => {
+    const rec =
+      params && typeof params === 'object' && !Array.isArray(params)
+        ? (params as { profileId?: unknown; name?: unknown })
+        : {};
+    if (typeof rec.profileId !== 'string' || typeof rec.name !== 'string') {
+      throw new Error('Parameter ubah nama database tidak valid.');
+    }
+    return renameDatabaseProfile(rec.profileId, rec.name);
+  });
+
+  ipcMain.handle('db:deleteProfile', async (_event, profileId: unknown) => {
+    if (typeof profileId !== 'string' || !profileId.trim()) {
+      throw new Error('ID profil database tidak valid.');
+    }
+    const cleanId = profileId.trim();
+    const currentActive = getActiveDatabaseProfile();
+    const wasActive = currentActive.id === cleanId;
+    if (wasActive) {
+      await stopPythonBackend();
+    }
+    const result = deleteDatabaseProfile(cleanId);
+    if (wasActive || result.activeChanged) {
+      await switchBackendDatabase(result.activeProfile.dbPath);
+    }
+    return {
+      ...result.list,
+      activeProfile: result.activeProfile,
+      activeChanged: result.activeChanged,
+    };
+  });
+
+  ipcMain.handle('db:searchMulti', async (_event, queryPayload: unknown) => {
+    const cleanPayload =
+      queryPayload && typeof queryPayload === 'object' && !Array.isArray(queryPayload)
+        ? (queryPayload as Record<string, unknown>)
+        : {};
+    return invokePython({
+      ...cleanPayload,
+      action: 'search_multi_db',
+    });
+  });
 
   ipcMain.handle('dialog:selectFolder', async (_event, customTitle?: unknown) => {
     const title =

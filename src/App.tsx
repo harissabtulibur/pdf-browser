@@ -24,6 +24,13 @@ export default function App() {
   const {
     isDesktopMode,
     runtimeInfo,
+    databaseProfiles,
+    activeDatabaseId,
+    switchDatabaseProfile,
+    createEmptyDatabaseProfile,
+    createDatabaseAndScanFolder,
+    renameDatabaseProfile,
+    deleteDatabaseProfile,
     desktopStats,
     ocrCapabilities,
     refreshOcrCapabilities,
@@ -138,7 +145,24 @@ export default function App() {
     });
   }, [directReaderDoc]);
 
+  const ensureDatabaseActive = async (targetDatabaseId?: string): Promise<boolean> => {
+    if (!isDesktopMode || !targetDatabaseId || targetDatabaseId === activeDatabaseId) {
+      return true;
+    }
+    if (indexingProgress.state === 'running' || indexingProgress.state === 'paused') {
+      showToast(
+        'Hentikan proses indexing atau OCR terlebih dahulu untuk membuka hasil dari database lain.',
+      );
+      return false;
+    }
+    const res = await switchDatabaseProfile(targetDatabaseId);
+    showToast(res.message);
+    return res.ok;
+  };
+
   const handleOpenReader = async (target: ReaderTarget) => {
+    const ready = await ensureDatabaseActive(target.databaseId);
+    if (!ready) return;
     setReaderTarget(target);
     if (isDesktopMode) {
       await loadDocumentDetailsForReader(target.documentId);
@@ -239,6 +263,18 @@ export default function App() {
             <DashboardPage
               isDesktopMode={isDesktopMode}
               runtimeInfo={runtimeInfo}
+              databaseProfiles={databaseProfiles}
+              activeDatabaseId={activeDatabaseId}
+              onSwitchDatabase={async (profileId) => {
+                const res = await switchDatabaseProfile(profileId);
+                showToast(res.message);
+                return res;
+              }}
+              onCreateDatabaseAndScanFolder={async (customName) => {
+                const res = await createDatabaseAndScanFolder(customName);
+                showToast(res.message);
+                return res;
+              }}
               desktopStats={desktopStats}
               ocrCapabilities={ocrCapabilities}
               validationReport={validationReport}
@@ -303,6 +339,8 @@ export default function App() {
           {activeNav === 'pencarian' && (
             <SearchPage
               isDesktopMode={isDesktopMode}
+              databaseProfiles={databaseProfiles}
+              activeDatabaseId={activeDatabaseId}
               documents={documents}
               folders={folders}
               authors={searchAuthors}
@@ -321,26 +359,77 @@ export default function App() {
               }}
               onOpenReader={handleOpenReader}
               onOpenPdfAtPage={async (target) => {
-                const res = await openPdfAtPage(target);
+                const ready = await ensureDatabaseActive(target.databaseId);
+                if (!ready) {
+                  return {
+                    ok: false,
+                    launched: false,
+                    pageNavigationSupported: false,
+                    viewerName: 'Aplikasi Eksternal',
+                    targetPage: Math.max(1, target.pageNumber ?? 1),
+                    filePath: '',
+                    message:
+                      'Hentikan proses indexing atau OCR terlebih dahulu untuk membuka hasil dari database lain.',
+                  };
+                }
+                const res = await openPdfAtPage({
+                  documentId: target.documentId,
+                  pageNumber: target.pageNumber,
+                  fileExistsOnDisk: target.fileExistsOnDisk,
+                });
                 showToast(res.message);
                 return res;
               }}
-              onOpenWithDefaultReader={async (doc) => {
+              onOpenWithDefaultReader={async (doc, databaseId) => {
+                const ready = await ensureDatabaseActive(databaseId);
+                if (!ready) {
+                  return {
+                    ok: false,
+                    message:
+                      'Hentikan proses indexing atau OCR terlebih dahulu untuk membuka hasil dari database lain.',
+                  };
+                }
                 const res = await openWithDefaultReader(doc);
                 showToast(res.message);
                 return res;
               }}
-              onOpenWithSystemPicker={async (doc) => {
+              onOpenWithSystemPicker={async (doc, databaseId) => {
+                const ready = await ensureDatabaseActive(databaseId);
+                if (!ready) {
+                  return {
+                    ok: false,
+                    message:
+                      'Hentikan proses indexing atau OCR terlebih dahulu untuk membuka hasil dari database lain.',
+                  };
+                }
                 const res = await openWithSystemPicker(doc);
                 showToast(res.message);
                 return res;
               }}
-              onRevealInFolder={async (doc) => {
+              onRevealInFolder={async (doc, databaseId) => {
+                const ready = await ensureDatabaseActive(databaseId);
+                if (!ready) {
+                  return {
+                    ok: false,
+                    message:
+                      'Hentikan proses indexing atau OCR terlebih dahulu untuk membuka hasil dari database lain.',
+                  };
+                }
                 const res = await revealDocumentInFolder(doc);
                 showToast(res.message);
                 return res;
               }}
-              onRelocateDocument={relocateMissingDocument}
+              onRelocateDocument={async (docId, databaseId) => {
+                const ready = await ensureDatabaseActive(databaseId);
+                if (!ready) {
+                  return {
+                    ok: false,
+                    message:
+                      'Hentikan proses indexing atau OCR terlebih dahulu untuk memperbarui file dari database lain.',
+                  };
+                }
+                return relocateMissingDocument(docId);
+              }}
               onNavigate={setActiveNav}
             />
           )}
@@ -518,6 +607,11 @@ export default function App() {
               onPollImportProgress={pollDesktopImportProgress}
               onCancelDesktopImport={cancelDesktopImport}
               onRefreshLibrary={refreshDesktopLibrary}
+              onCreateEmptyDatabase={async (customName) => {
+                const res = await createEmptyDatabaseProfile(customName);
+                showToast(res.message);
+                return res;
+              }}
               onImportValidated={(summary) => {
                 logActivity('import', summary);
                 showToast(summary);
@@ -533,6 +627,33 @@ export default function App() {
               ocrCapabilities={ocrCapabilities}
               isDesktopMode={isDesktopMode}
               runtimeInfo={runtimeInfo}
+              databaseProfiles={databaseProfiles}
+              activeDatabaseId={activeDatabaseId}
+              onSwitchDatabase={async (profileId) => {
+                const res = await switchDatabaseProfile(profileId);
+                showToast(res.message);
+                return res;
+              }}
+              onCreateEmptyDatabase={async (customName) => {
+                const res = await createEmptyDatabaseProfile(customName);
+                showToast(res.message);
+                return res;
+              }}
+              onCreateDatabaseAndScanFolder={async (customName) => {
+                const res = await createDatabaseAndScanFolder(customName);
+                showToast(res.message);
+                return res;
+              }}
+              onRenameDatabase={async (profileId, name) => {
+                const res = await renameDatabaseProfile(profileId, name);
+                showToast(res.message);
+                return res;
+              }}
+              onDeleteDatabase={async (profileId) => {
+                const res = await deleteDatabaseProfile(profileId);
+                showToast(res.message);
+                return res;
+              }}
               onOpenExportModal={() => setExportModalOpen(true)}
               onRefreshOcrCapabilities={refreshOcrCapabilities}
               onRebuildFtsIndex={rebuildFtsIndex}

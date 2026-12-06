@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 data class PendingOcrPageTask(
@@ -29,6 +31,8 @@ data class AndroidSearchResult(
     val snippet: String,
     val matchType: String,
     val isMissing: Boolean = false,
+    val databaseId: String = "default",
+    val databaseName: String = "Database Utama",
 )
 
 data class AndroidDocumentItem(
@@ -126,14 +130,31 @@ data class AndroidDashboardSummary(
  */
 class OcrCheckpointRepository(
     private val context: Context,
-    private val dbFileName: String = "library.db",
+    dbFileName: String = "library.db",
 ) {
 
+    @Volatile
+    private var activeDbFileName: String = dbFileName.trim().ifBlank { "library.db" }
+
     val dbFile: File
-        get() = File(context.filesDir, dbFileName)
+        get() = File(context.filesDir, activeDbFileName)
 
     @Volatile
     private var schemaEnsured: Boolean = false
+
+    fun getActiveDbFileName(): String = activeDbFileName
+
+    fun switchDatabaseFile(newDbFileName: String) {
+        val normalized = newDbFileName.trim().ifBlank { "library.db" }
+        if (normalized == activeDbFileName) {
+            dbFile.parentFile?.mkdirs()
+            return
+        }
+        checkpointWal()
+        activeDbFileName = normalized
+        dbFile.parentFile?.mkdirs()
+        schemaEnsured = false
+    }
 
     fun invalidateSchemaCache() {
         schemaEnsured = false
@@ -147,6 +168,7 @@ class OcrCheckpointRepository(
     }
 
     fun openWritableDatabase(): SQLiteDatabase {
+        dbFile.parentFile?.mkdirs()
         val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
         runCatching { db.setForeignKeyConstraintsEnabled(true) }.onFailure {
             runCatching { db.execSQL("PRAGMA foreign_keys = ON;") }
@@ -1574,49 +1596,115 @@ class OcrCheckpointRepository(
         }
     }
 
-    fun searchLibrary(query: String, limit: Int = 40): List<AndroidSearchResult> {
+    fun searchLibrary(
+        query: String,
+        limit: Int = 40,
+        databaseId: String = "default",
+        databaseName: String = "Database Utama",
+    ): List<AndroidSearchResult> {
         val cleaned = query.trim()
         if (cleaned.length < 2) return emptyList()
+        return openReadableDatabase().use { db ->
+            searchOnReadableDb(db, cleaned, limit, databaseId, databaseName)
+        }
+    }
+
+    fun searchAcrossDatabases(
+        profiles: List<AndroidDatabaseProfile>,
+        query: String,
+        totalLimit: Int = 60,
+    ): List<AndroidSearchResult> {
+        val cleaned = query.trim()
+        if (cleaned.length < 2) return emptyList()
+        if (profiles.isEmpty()) {
+            return searchLibrary(cleaned, totalLimit)
+        }
+        val distinctProfiles = profiles.distinctBy { it.dbFileName }
+        val perDbLimit = (totalLimit / distinctProfiles.size.coerceAtLeast(1))
+            .coerceAtLeast(20)
+            .coerceAtMost(totalLimit)
+
+        val combined = mutableListOf<AndroidSearchResult>()
+        for (profile in distinctProfiles) {
+            val hits = if (profile.dbFileName == activeDbFileName) {
+                runCatching {
+                    openReadableDatabase().use { db ->
+                        searchOnReadableDb(db, cleaned, perDbLimit, profile.id, profile.name)
+                    }
+                }.getOrDefault(emptyList())
+            } else {
+                val targetFile = File(context.filesDir, profile.dbFileName)
+                if (!targetFile.exists() || targetFile.length() <= 0L) {
+                    emptyList()
+                } else {
+                    runCatching {
+                        SQLiteDatabase.openDatabase(
+                            targetFile.absolutePath,
+                            null,
+                            SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                        ).use { db ->
+                            configureLightweightPragmas(db)
+                            searchOnReadableDb(db, cleaned, perDbLimit, profile.id, profile.name)
+                        }
+                    }.getOrDefault(emptyList())
+                }
+            }
+            combined.addAll(hits)
+        }
+
+        // Prioritize full-text/OCR hits across all databases ahead of metadata-only hits
+        return combined
+            .sortedBy { if (it.matchType == "METADATA") 1 else 0 }
+            .take(totalLimit)
+    }
+
+    private fun searchOnReadableDb(
+        db: SQLiteDatabase,
+        cleaned: String,
+        limit: Int,
+        databaseId: String,
+        databaseName: String,
+    ): List<AndroidSearchResult> {
         val results = mutableListOf<AndroidSearchResult>()
         val seenKeys = mutableSetOf<String>()
-        openReadableDatabase().use { db ->
-            val likeArg = "%$cleaned%"
+        val likeArg = "%$cleaned%"
 
-            // 1. Try FTS5 full-text search first (fast for imported Windows libraries)
-            val ftsTokens = cleaned
-                .split(Regex("\\s+"))
-                .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "") }
-                .filter { it.length >= 2 }
-            var ftsSucceeded = false
-            if (ftsTokens.isNotEmpty()) {
-                val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
-                ftsSucceeded = runCatching {
-                    db.rawQuery(
-                        """
-                        SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
-                               p.page_number, ch.title, ch.section_identifier,
-                               substr(c.chunk_text, 1, 220), c.source_type, COALESCE(d.is_missing, 0)
-                        FROM content_chunks_fts f
-                        JOIN content_chunks c ON c.id = f.rowid
-                        JOIN documents d ON d.id = c.document_id
-                        LEFT JOIN pages p ON p.id = c.page_id
-                        LEFT JOIN chapters ch ON ch.id = c.chapter_id
-                        WHERE content_chunks_fts MATCH ?
-                        ORDER BY rank, CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END
-                        LIMIT ?
-                        """.trimIndent(),
-                        arrayOf(ftsMatch, limit.toString()),
-                    ).use { cur ->
-                        while (cur.moveToNext()) {
-                            addSearchResultRow(cur, seenKeys, results)
-                        }
+        // 1. Try FTS5 full-text search first (fast for imported Windows libraries)
+        val ftsTokens = cleaned
+            .split(Regex("\\s+"))
+            .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "") }
+            .filter { it.length >= 2 }
+        var ftsSucceeded = false
+        if (ftsTokens.isNotEmpty()) {
+            val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
+            ftsSucceeded = runCatching {
+                db.rawQuery(
+                    """
+                    SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
+                           p.page_number, ch.title, ch.section_identifier,
+                           substr(c.chunk_text, 1, 220), c.source_type, COALESCE(d.is_missing, 0)
+                    FROM content_chunks_fts f
+                    JOIN content_chunks c ON c.id = f.rowid
+                    JOIN documents d ON d.id = c.document_id
+                    LEFT JOIN pages p ON p.id = c.page_id
+                    LEFT JOIN chapters ch ON ch.id = c.chapter_id
+                    WHERE content_chunks_fts MATCH ?
+                    ORDER BY rank, CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END
+                    LIMIT ?
+                    """.trimIndent(),
+                    arrayOf(ftsMatch, limit.toString()),
+                ).use { cur ->
+                    while (cur.moveToNext()) {
+                        addSearchResultRow(cur, seenKeys, results, databaseId, databaseName)
                     }
-                }.isSuccess
-            }
+                }
+            }.isSuccess
+        }
 
-            // 2. Substring LIKE fallback ONLY when FTS5 returned 0 hits (avoids full-table scans on Helio G99)
-            if (results.isEmpty() || !ftsSucceeded) {
-                if (results.size < limit) {
+        // 2. Substring LIKE fallback ONLY when FTS5 returned 0 hits (avoids full-table scans on Helio G99)
+        if (results.isEmpty() || !ftsSucceeded) {
+            if (results.size < limit) {
+                runCatching {
                     db.rawQuery(
                         """
                         SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
@@ -1633,13 +1721,15 @@ class OcrCheckpointRepository(
                         arrayOf(likeArg, (limit - results.size).toString()),
                     ).use { cur ->
                         while (cur.moveToNext()) {
-                            addSearchResultRow(cur, seenKeys, results)
+                            addSearchResultRow(cur, seenKeys, results, databaseId, databaseName)
                         }
                     }
                 }
+            }
 
-                // 3. Direct search on pages ONLY if content_chunks yielded nothing
-                if (results.isEmpty()) {
+            // 3. Direct search on pages ONLY if content_chunks yielded nothing
+            if (results.isEmpty()) {
+                runCatching {
                     db.rawQuery(
                         """
                         SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
@@ -1656,62 +1746,66 @@ class OcrCheckpointRepository(
                         arrayOf(likeArg, likeArg, limit.toString()),
                     ).use { cur ->
                         while (cur.moveToNext()) {
-                            addSearchResultRow(cur, seenKeys, results)
+                            addSearchResultRow(cur, seenKeys, results, databaseId, databaseName)
                         }
                     }
                 }
             }
+        }
 
-            // 4. Layer B Metadata match (FTS5 first, LIKE fallback on small documents table)
-            if (results.size < limit) {
-                var metaFtsAdded = false
-                if (ftsTokens.isNotEmpty()) {
-                    val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
-                    runCatching {
-                        db.rawQuery(
-                            """
-                            SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
-                                   d.total_pages, d.ocr_pages, d.extracted_pages, COALESCE(d.is_missing, 0)
-                            FROM documents_metadata_fts m
-                            JOIN documents d ON d.id = m.rowid
-                            WHERE documents_metadata_fts MATCH ?
-                            ORDER BY rank
-                            LIMIT ?
-                            """.trimIndent(),
-                            arrayOf(ftsMatch, (limit - results.size).toString()),
-                        ).use { cur ->
-                            while (cur.moveToNext()) {
-                                metaFtsAdded = true
-                                val docId = cur.getLong(0)
-                                val rel = cur.getString(4)
-                                val fileName = rel.substringAfterLast('/').substringAfterLast('\\')
-                                val key = "$docId-1-METADATA"
-                                if (seenKeys.add(key)) {
-                                    val totalP = cur.getInt(5)
-                                    val ocrP = cur.getInt(6)
-                                    val extP = cur.getInt(7)
-                                    results.add(
-                                        AndroidSearchResult(
-                                            documentId = docId,
-                                            title = cur.getString(1),
-                                            fileName = fileName,
-                                            author = cur.getString(2),
-                                            format = cur.getString(3),
-                                            relativePath = rel,
-                                            pageNumber = 1,
-                                            chapterTitle = null,
-                                            sectionIdentifier = null,
-                                            snippet = "Kecocokan metadata ($fileName) · $extP teks + $ocrP OCR dari $totalP hal.",
-                                            matchType = "METADATA",
-                                            isMissing = cur.getInt(8) == 1,
-                                        ),
-                                    )
-                                }
+        // 4. Layer B Metadata match (FTS5 first, LIKE fallback on small documents table)
+        if (results.size < limit) {
+            var metaFtsAdded = false
+            if (ftsTokens.isNotEmpty()) {
+                val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
+                runCatching {
+                    db.rawQuery(
+                        """
+                        SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
+                               d.total_pages, d.ocr_pages, d.extracted_pages, COALESCE(d.is_missing, 0)
+                        FROM documents_metadata_fts m
+                        JOIN documents d ON d.id = m.rowid
+                        WHERE documents_metadata_fts MATCH ?
+                        ORDER BY rank
+                        LIMIT ?
+                        """.trimIndent(),
+                        arrayOf(ftsMatch, (limit - results.size).toString()),
+                    ).use { cur ->
+                        while (cur.moveToNext()) {
+                            metaFtsAdded = true
+                            val docId = cur.getLong(0)
+                            val rel = cur.getString(4)
+                            val fileName = rel.substringAfterLast('/').substringAfterLast('\\')
+                            val key = "$docId-1-METADATA"
+                            if (seenKeys.add(key)) {
+                                val totalP = cur.getInt(5)
+                                val ocrP = cur.getInt(6)
+                                val extP = cur.getInt(7)
+                                results.add(
+                                    AndroidSearchResult(
+                                        documentId = docId,
+                                        title = cur.getString(1),
+                                        fileName = fileName,
+                                        author = cur.getString(2),
+                                        format = cur.getString(3),
+                                        relativePath = rel,
+                                        pageNumber = 1,
+                                        chapterTitle = null,
+                                        sectionIdentifier = null,
+                                        snippet = "Kecocokan metadata ($fileName) · $extP teks + $ocrP OCR dari $totalP hal.",
+                                        matchType = "METADATA",
+                                        isMissing = cur.getInt(8) == 1,
+                                        databaseId = databaseId,
+                                        databaseName = databaseName,
+                                    ),
+                                )
                             }
                         }
                     }
                 }
-                if (!metaFtsAdded && results.size < limit) {
+            }
+            if (!metaFtsAdded && results.size < limit) {
+                runCatching {
                     db.rawQuery(
                         """
                         SELECT id, title, COALESCE(author, 'Tidak Diketahui'), format, relative_path,
@@ -1746,6 +1840,8 @@ class OcrCheckpointRepository(
                                         snippet = "Kecocokan metadata ($fileName) · $extP teks + $ocrP OCR dari $totalP hal.",
                                         matchType = "METADATA",
                                         isMissing = cur.getInt(8) == 1,
+                                        databaseId = databaseId,
+                                        databaseName = databaseName,
                                     ),
                                 )
                             }
@@ -1761,6 +1857,8 @@ class OcrCheckpointRepository(
         cur: android.database.Cursor,
         seenKeys: MutableSet<String>,
         results: MutableList<AndroidSearchResult>,
+        databaseId: String,
+        databaseName: String,
     ) {
         val docId = cur.getLong(0)
         val rel = cur.getString(4)
@@ -1788,8 +1886,201 @@ class OcrCheckpointRepository(
                     snippet = snippet,
                     matchType = mType,
                     isMissing = isMissing,
+                    databaseId = databaseId,
+                    databaseName = databaseName,
                 ),
             )
         }
+    }
+}
+
+data class AndroidDatabaseProfile(
+    val id: String,
+    val name: String,
+    val dbFileName: String,
+    val isDefault: Boolean,
+    val createdAt: Long,
+    val sizeBytes: Long = 0L,
+)
+
+/**
+ * Manages separate SQLite database files on Android so users can scan new folders
+ * or import new Windows backups into independent databases without touching existing ones.
+ */
+class AndroidDatabaseProfileManager(private val context: Context) {
+
+    private val prefs = context.getSharedPreferences("uol_db_profiles", Context.MODE_PRIVATE)
+
+    companion object {
+        private const val KEY_PROFILES_JSON = "profiles_json"
+        private const val KEY_ACTIVE_ID = "active_profile_id"
+        private const val DEFAULT_ID = "default"
+        private const val DEFAULT_NAME = "Database Utama"
+        private const val DEFAULT_FILE = "library.db"
+    }
+
+    @Synchronized
+    fun listProfiles(): List<AndroidDatabaseProfile> {
+        val loaded = loadRawProfiles().toMutableList()
+        if (loaded.none { it.id == DEFAULT_ID }) {
+            loaded.add(
+                0,
+                AndroidDatabaseProfile(
+                    id = DEFAULT_ID,
+                    name = DEFAULT_NAME,
+                    dbFileName = DEFAULT_FILE,
+                    isDefault = true,
+                    createdAt = 0L,
+                ),
+            )
+            saveRawProfiles(loaded)
+        }
+        return loaded.map { profile ->
+            profile.copy(sizeBytes = computeDbSizeBytes(profile.dbFileName))
+        }
+    }
+
+    @Synchronized
+    fun getActiveProfile(): AndroidDatabaseProfile {
+        val profiles = listProfiles()
+        val activeId = prefs.getString(KEY_ACTIVE_ID, DEFAULT_ID) ?: DEFAULT_ID
+        val found = profiles.firstOrNull { it.id == activeId }
+        if (found != null) return found
+        prefs.edit().putString(KEY_ACTIVE_ID, DEFAULT_ID).commit()
+        return profiles.first()
+    }
+
+    @Synchronized
+    fun createAndActivateProfile(rawName: String?): AndroidDatabaseProfile {
+        val current = loadRawProfiles().toMutableList()
+        if (current.none { it.id == DEFAULT_ID }) {
+            current.add(
+                0,
+                AndroidDatabaseProfile(
+                    id = DEFAULT_ID,
+                    name = DEFAULT_NAME,
+                    dbFileName = DEFAULT_FILE,
+                    isDefault = true,
+                    createdAt = 0L,
+                ),
+            )
+        }
+        val cleanedName = rawName?.trim()?.takeIf { it.isNotBlank() }
+            ?: "Database ${current.size + 1}"
+        val now = System.currentTimeMillis()
+        var uniqueId = "db_$now"
+        var counter = 1
+        while (current.any { it.id == uniqueId }) {
+            counter++
+            uniqueId = "db_${now}_$counter"
+        }
+        val dbDir = File(context.filesDir, "databases").apply { mkdirs() }
+        val dbRelPath = "databases/$uniqueId.db"
+        File(dbDir, "$uniqueId.db").parentFile?.mkdirs()
+
+        val created = AndroidDatabaseProfile(
+            id = uniqueId,
+            name = cleanedName,
+            dbFileName = dbRelPath,
+            isDefault = false,
+            createdAt = now,
+            sizeBytes = 0L,
+        )
+        current.add(created)
+        saveRawProfiles(current)
+        prefs.edit().putString(KEY_ACTIVE_ID, created.id).commit()
+        return created
+    }
+
+    @Synchronized
+    fun switchActiveProfile(profileId: String): AndroidDatabaseProfile? {
+        val profiles = listProfiles()
+        val target = profiles.firstOrNull { it.id == profileId } ?: return null
+        prefs.edit().putString(KEY_ACTIVE_ID, target.id).commit()
+        return target
+    }
+
+    @Synchronized
+    fun renameProfile(profileId: String, newName: String): List<AndroidDatabaseProfile> {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return listProfiles()
+        val current = loadRawProfiles().map { p ->
+            if (p.id == profileId) p.copy(name = trimmed) else p
+        }
+        saveRawProfiles(current)
+        return listProfiles()
+    }
+
+    @Synchronized
+    fun deleteProfile(profileId: String): Pair<Boolean, AndroidDatabaseProfile> {
+        if (profileId == DEFAULT_ID) {
+            return Pair(false, getActiveProfile())
+        }
+        val current = loadRawProfiles().toMutableList()
+        val target = current.firstOrNull { it.id == profileId }
+            ?: return Pair(false, getActiveProfile())
+        current.removeAll { it.id == profileId }
+        saveRawProfiles(current)
+
+        val dbFile = File(context.filesDir, target.dbFileName)
+        runCatching { dbFile.delete() }
+        runCatching { File(dbFile.absolutePath + "-wal").delete() }
+        runCatching { File(dbFile.absolutePath + "-shm").delete() }
+
+        val activeId = prefs.getString(KEY_ACTIVE_ID, DEFAULT_ID) ?: DEFAULT_ID
+        if (activeId == profileId) {
+            prefs.edit().putString(KEY_ACTIVE_ID, DEFAULT_ID).commit()
+        }
+        return Pair(true, getActiveProfile())
+    }
+
+    private fun computeDbSizeBytes(dbFileName: String): Long {
+        val mainFile = File(context.filesDir, dbFileName)
+        val walFile = File(mainFile.absolutePath + "-wal")
+        val mainLen = if (mainFile.exists()) mainFile.length() else 0L
+        val walLen = if (walFile.exists()) walFile.length() else 0L
+        return mainLen + walLen
+    }
+
+    private fun loadRawProfiles(): List<AndroidDatabaseProfile> {
+        val raw = prefs.getString(KEY_PROFILES_JSON, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<AndroidDatabaseProfile>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                val name = obj.optString("name", "").trim()
+                val file = obj.optString("dbFileName", "").trim()
+                if (id.isNotBlank() && file.isNotBlank()) {
+                    list.add(
+                        AndroidDatabaseProfile(
+                            id = id,
+                            name = name.ifBlank { DEFAULT_NAME },
+                            dbFileName = file,
+                            isDefault = obj.optBoolean("isDefault", id == DEFAULT_ID),
+                            createdAt = obj.optLong("createdAt", 0L),
+                        ),
+                    )
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveRawProfiles(profiles: List<AndroidDatabaseProfile>) {
+        val arr = JSONArray()
+        for (p in profiles) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("dbFileName", p.dbFileName)
+                    put("isDefault", p.isDefault)
+                    put("createdAt", p.createdAt)
+                },
+            )
+        }
+        prefs.edit().putString(KEY_PROFILES_JSON, arr.toString()).commit()
     }
 }

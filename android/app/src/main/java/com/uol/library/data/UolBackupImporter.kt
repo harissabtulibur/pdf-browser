@@ -3,7 +3,10 @@ package com.uol.library.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteStatement
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.JsonReader
 import android.util.JsonToken
 import androidx.documentfile.provider.DocumentFile
@@ -14,12 +17,14 @@ import java.io.FileInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.security.MessageDigest
+import java.util.ArrayDeque
 import java.util.UUID
 import java.util.zip.ZipInputStream
 
 enum class UolImportMode {
     NEW_LIBRARY,
     MERGE,
+    NEW_DATABASE,
 }
 
 data class UolBackupInspection(
@@ -80,6 +85,14 @@ data class SafRelinkReport(
     val matchedByNameOnly: Int,
 )
 
+data class SafScanReport(
+    val scannedFiles: Int,
+    val registeredNewCount: Int,
+    val skippedExistingCount: Int,
+    val failedCount: Int,
+    val message: String,
+)
+
 private data class SafIndexedFile(
     val uri: Uri,
     val relativePath: String,
@@ -100,21 +113,44 @@ class UolBackupImporter(
     private val journalFile: File
         get() = File(context.filesDir, "uol_import_journal.json")
 
-    fun recoverFailedImportIfNeeded(): String? {
+    fun recoverFailedImportIfNeeded(profileManager: AndroidDatabaseProfileManager? = null): String? {
         if (!journalFile.exists()) return null
         return runCatching {
             val raw = journalFile.readText(Charsets.UTF_8)
             val json = JSONObject(raw)
             val state = json.optString("state", "")
             val backupPath = json.optString("backup_path", "")
-            if (state == "IN_PROGRESS" && backupPath.isNotBlank()) {
-                val backupFile = File(backupPath)
-                if (backupFile.exists()) {
-                    deleteDbWithWal(repository.dbFile)
-                    backupFile.copyTo(repository.dbFile, overwrite = true)
-                    repository.invalidateSchemaCache()
+            val targetDbFileName = json.optString("target_db_file_name", "")
+            val previousProfileId = json.optString("previous_profile_id", "")
+            val createdProfileId = json.optString("created_profile_id", "")
+
+            if (state == "IN_PROGRESS") {
+                if (createdProfileId.isNotBlank() && profileManager != null) {
+                    profileManager.deleteProfile(createdProfileId)
+                    val restored = if (previousProfileId.isNotBlank()) {
+                        profileManager.switchActiveProfile(previousProfileId)
+                    } else {
+                        profileManager.getActiveProfile()
+                    }
+                    if (restored != null) {
+                        repository.switchDatabaseFile(restored.dbFileName)
+                    }
                     journalFile.delete()
-                    return@runCatching "Pemulihan otomatis: database dikembalikan ke backup sebelum impor yang terputus."
+                    return@runCatching "Pemulihan otomatis: database baru yang terputus saat impor dibatalkan."
+                }
+                if (backupPath.isNotBlank()) {
+                    val backupFile = File(backupPath)
+                    if (backupFile.exists()) {
+                        if (targetDbFileName.isNotBlank()) {
+                            repository.switchDatabaseFile(targetDbFileName)
+                        }
+                        deleteDbWithWal(repository.dbFile)
+                        repository.dbFile.parentFile?.mkdirs()
+                        backupFile.copyTo(repository.dbFile, overwrite = true)
+                        repository.invalidateSchemaCache()
+                        journalFile.delete()
+                        return@runCatching "Pemulihan otomatis: database dikembalikan ke backup sebelum impor yang terputus."
+                    }
                 }
             }
             journalFile.delete()
@@ -463,6 +499,9 @@ class UolBackupImporter(
         inspection: UolBackupInspection,
         mode: UolImportMode,
         safTreeUri: Uri?,
+        profileManager: AndroidDatabaseProfileManager? = null,
+        newDatabaseName: String? = null,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
     ): UolBackupImportReport {
         if (!inspection.valid) {
             return UolBackupImportReport(
@@ -486,25 +525,50 @@ class UolBackupImporter(
         val warnings = mutableListOf<String>()
         var extractedFilesCount = 0
 
-        // Flush WAL into library.db before taking pre-import backup snapshot
+        // Preserve current local Android theme/OCR preferences before any DB switch or swap
+        val preservedTheme = runCatching { repository.getSetting("app_theme", "system") }.getOrDefault("system")
+        val preservedSyncReader = runCatching { repository.getSetting("sync_reader_theme", "true") }.getOrDefault("true")
+        val preservedReaderTheme = runCatching { repository.getSetting("reader_theme", "light") }.getOrDefault("light")
+        val preservedOcrLang = runCatching { repository.getSetting("ocr_language", "ind+eng") }.getOrDefault("ind+eng")
+
+        var createdProfile: AndroidDatabaseProfile? = null
+        var previousProfileId = ""
+        var backupFile: File? = null
+
+        onProgress(0.04f, if (mode == UolImportMode.NEW_DATABASE) "Menyiapkan database baru terpisah..." else "Membuat cadangan database lokal sebelum impor...")
+        // Flush WAL into active DB before taking backup or switching profile
         repository.checkpointWal()
-        val backupDir = File(context.filesDir, "backups").apply { mkdirs() }
-        val backupFile = if (repository.dbFile.exists()) {
-            File(backupDir, "library_before_import_${System.currentTimeMillis()}.db").also { dst ->
-                repository.dbFile.copyTo(dst, overwrite = true)
-            }
+
+        if (mode == UolImportMode.NEW_DATABASE && profileManager != null) {
+            previousProfileId = profileManager.getActiveProfile().id
+            val desiredName = newDatabaseName?.trim()?.takeIf { it.isNotBlank() }
+                ?: inspection.libraryName.ifBlank { "Database Impor" }
+            createdProfile = profileManager.createAndActivateProfile(desiredName)
+            repository.switchDatabaseFile(createdProfile.dbFileName)
+            writeJournal(
+                state = "IN_PROGRESS",
+                backupPath = "",
+                targetDbFileName = repository.getActiveDbFileName(),
+                previousProfileId = previousProfileId,
+                createdProfileId = createdProfile.id,
+            )
         } else {
-            null
+            val backupDir = File(context.filesDir, "backups").apply { mkdirs() }
+            backupFile = if (repository.dbFile.exists()) {
+                File(backupDir, "library_before_import_${System.currentTimeMillis()}.db").also { dst ->
+                    repository.dbFile.copyTo(dst, overwrite = true)
+                }
+            } else {
+                null
+            }
+            writeJournal(
+                state = "IN_PROGRESS",
+                backupPath = backupFile?.absolutePath ?: "",
+                targetDbFileName = repository.getActiveDbFileName(),
+            )
         }
-        writeJournal("IN_PROGRESS", backupFile?.absolutePath ?: "")
 
         return try {
-            // Preserve current local Android theme preferences across NEW_LIBRARY swap
-            val preservedTheme = runCatching { repository.getSetting("app_theme", "system") }.getOrDefault("system")
-            val preservedSyncReader = runCatching { repository.getSetting("sync_reader_theme", "true") }.getOrDefault("true")
-            val preservedReaderTheme = runCatching { repository.getSetting("reader_theme", "light") }.getOrDefault("light")
-            val preservedOcrLang = runCatching { repository.getSetting("ocr_language", "ind+eng") }.getOrDefault("ind+eng")
-
             var docsImported = 0
             var docsSkipped = 0
             var foldersImported = 0
@@ -519,17 +583,37 @@ class UolBackupImporter(
             val packageRoot = stagedDbFile.parentFile ?: stageDir
             val packagedDocsRoot = File(packageRoot, "documents")
             if (inspection.includesFiles && packagedDocsRoot.exists()) {
+                onProgress(0.10f, "Menyalin berkas dokumen terpaket...")
                 extractedFilesCount = extractPackagedDocuments(
                     packagedDocsRoot = packagedDocsRoot,
                     safTreeUri = safTreeUri,
                     warnings = warnings,
-                )
+                ) { done, total ->
+                    val frac = if (total > 0) 0.10f + (done.toFloat() / total.toFloat()) * 0.18f else 0.18f
+                    onProgress(frac, "Menyalin berkas dokumen ($done/$total)...")
+                }
             }
 
-            if (mode == UolImportMode.NEW_LIBRARY) {
+            // Fast-path: if user chose MERGE on a completely empty Android DB, swap directly like NEW_LIBRARY
+            val existingAndroidDocCount = if (mode == UolImportMode.MERGE && repository.dbFile.exists()) {
+                runCatching {
+                    repository.openReadableDatabase().use { db ->
+                        queryIntScalarSafe(db, "SELECT COUNT(*) FROM documents")
+                    }
+                }.getOrDefault(0)
+            } else {
+                0
+            }
+            val useDirectSwap = (mode == UolImportMode.NEW_LIBRARY || mode == UolImportMode.NEW_DATABASE) || (existingAndroidDocCount == 0)
+
+            if (useDirectSwap) {
+                onProgress(0.30f, "Menyalin database ke penyimpanan aplikasi...")
                 deleteDbWithWal(repository.dbFile)
+                repository.dbFile.parentFile?.mkdirs()
                 stagedDbFile.copyTo(repository.dbFile, overwrite = true)
                 repository.invalidateSchemaCache()
+
+                onProgress(0.42f, "Menyesuaikan skema & indeks pencarian FTS5...")
                 repository.openWritableDatabase().use { db ->
                     db.beginTransaction()
                     try {
@@ -560,15 +644,20 @@ class UolBackupImporter(
                         // Normalize backslashes in Windows relative paths only when needed
                         db.execSQL("UPDATE documents SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0")
                         db.execSQL("UPDATE folders SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0")
+                        onProgress(0.50f, "Memeriksa kesesuaian indeks FTS5...")
                         repository.rebuildFtsIndexes(db)
 
                         docsImported = queryIntScalar(db, "SELECT COUNT(*) FROM documents")
                         foldersImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM folders")
                         pagesImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM pages")
-                        ocrPreserved = queryIntScalarSafe(
-                            db,
-                            "SELECT COUNT(*) FROM pages WHERE ocr_status IN ('DONE', 'COMPLETED') OR length(trim(COALESCE(ocr_text, ''))) > 0",
-                        )
+                        ocrPreserved = if (inspection.ocrPageCount > 0) {
+                            inspection.ocrPageCount
+                        } else {
+                            queryIntScalarSafe(
+                                db,
+                                "SELECT COUNT(*) FROM pages WHERE ocr_status IN ('DONE', 'COMPLETED')",
+                            )
+                        }
                         chunksImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM content_chunks")
                         bookmarksImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM bookmarks")
                         notesImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM notes")
@@ -579,8 +668,13 @@ class UolBackupImporter(
                     }
                 }
             } else {
-                // MERGE into existing Android library inside a single atomic transaction
-                val srcDb = SQLiteDatabase.openDatabase(stagedDbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+                // MERGE into populated existing Android library inside a single atomic transaction
+                onProgress(0.30f, "Membuka paket untuk digabungkan dengan koleksi lokal...")
+                val srcDb = SQLiteDatabase.openDatabase(
+                    stagedDbFile.absolutePath,
+                    null,
+                    SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                )
                 try {
                     repository.openWritableDatabase().use { dstDb ->
                         dstDb.beginTransaction()
@@ -592,10 +686,13 @@ class UolBackupImporter(
                                 )
                             }
 
+                            onProgress(0.33f, "Menggabungkan struktur folder...")
                             val folderIdMap = mergeFoldersTx(srcDb, dstDb)
                             foldersImported = folderIdMap.size
 
-                            val docStats = mergeDocumentsAndContentTx(srcDb, dstDb, folderIdMap)
+                            val docStats = mergeDocumentsAndContentTx(srcDb, dstDb, folderIdMap) { subFrac, msg ->
+                                onProgress(0.35f + subFrac * 0.20f, msg)
+                            }
                             docsImported = docStats.importedDocs
                             docsSkipped = docStats.skippedDuplicates
                             pagesImported = docStats.importedPages
@@ -605,6 +702,7 @@ class UolBackupImporter(
                             notesImported = docStats.importedNotes
                             historyImported = docStats.importedHistory
 
+                            onProgress(0.56f, "Memperbarui indeks pencarian FTS5...")
                             repository.rebuildFtsIndexes(dstDb)
                             dstDb.setTransactionSuccessful()
                         } finally {
@@ -617,8 +715,11 @@ class UolBackupImporter(
             }
 
             // Multi-strategy relink against SAF folder (and local cache)
-            val relinkReport = relinkDocuments(safTreeUri)
+            val relinkReport = relinkDocuments(safTreeUri) { subFrac, msg ->
+                onProgress(0.60f + subFrac * 0.34f, msg)
+            }
 
+            onProgress(0.95f, "Menyimpan perubahan ke database permanen...")
             // Flush WAL so newly imported data persists directly in library.db across app restarts
             repository.checkpointWal()
 
@@ -626,6 +727,7 @@ class UolBackupImporter(
             val finalSummary = repository.getDashboardSummary()
             clearJournal()
             runCatching { stageDir.deleteRecursively() }
+            onProgress(0.98f, "Impor selesai, memuat ulang daftar koleksi...")
 
             UolBackupImportReport(
                 ok = true,
@@ -645,19 +747,37 @@ class UolBackupImporter(
                 filesMissing = relinkReport.missingCount,
                 backupPath = backupFile?.absolutePath,
                 message = buildString {
-                    append("Impor selesai (${mode.name}): $docsImported dokumen diproses, ")
+                    if (createdProfile != null) {
+                        append("Impor selesai ke database baru '${createdProfile.name}': ")
+                    } else {
+                        append("Impor selesai (${mode.name}): ")
+                    }
+                    append("$docsImported dokumen diproses, ")
                     append("$ocrPreserved halaman OCR dipertahankan, $bookmarksImported bookmark, ")
                     append("$notesImported catatan. File tertaut: ${relinkReport.linkedCount}, ")
                     append("hilang/belum ditautkan: ${relinkReport.missingCount}. ")
-                    append("Total koleksi sekarang: ${finalSummary.totalDocuments} dokumen.")
+                    append("Total koleksi di database ini: ${finalSummary.totalDocuments} dokumen.")
                 },
                 warnings = warnings,
             )
         } catch (ex: Throwable) {
-            // Rollback cleanly to pre-import backup
-            if (backupFile != null && backupFile.exists()) {
+            if (createdProfile != null && profileManager != null) {
+                runCatching {
+                    profileManager.deleteProfile(createdProfile.id)
+                    val restored = if (previousProfileId.isNotBlank()) {
+                        profileManager.switchActiveProfile(previousProfileId)
+                    } else {
+                        profileManager.getActiveProfile()
+                    }
+                    if (restored != null) {
+                        repository.switchDatabaseFile(restored.dbFileName)
+                    }
+                }
+            } else if (backupFile != null && backupFile.exists()) {
+                // Rollback cleanly to pre-import backup
                 runCatching {
                     deleteDbWithWal(repository.dbFile)
+                    repository.dbFile.parentFile?.mkdirs()
                     backupFile.copyTo(repository.dbFile, overwrite = true)
                     repository.invalidateSchemaCache()
                 }
@@ -679,9 +799,15 @@ class UolBackupImporter(
      * files to imported Windows records via relative path, size+name, SHA-256 hash, or unique name.
      * Never deletes OCR/chunks/bookmarks/notes when files are missing.
      */
-    fun relinkDocuments(safTreeUri: Uri?): SafRelinkReport {
+    fun relinkDocuments(
+        safTreeUri: Uri?,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): SafRelinkReport {
         val safFiles = if (safTreeUri != null) {
-            collectSafTreeFiles(safTreeUri)
+            onProgress(0.05f, "Memindai folder SAF...")
+            collectSafTreeFiles(safTreeUri) { scanned ->
+                onProgress(0.15f, "Memindai folder SAF ($scanned berkas PDF/EPUB ditemukan)...")
+            }
         } else {
             emptyList()
         }
@@ -697,6 +823,7 @@ class UolBackupImporter(
         }
 
         if (safFiles.isEmpty() && internalFilesMap.isEmpty()) {
+            onProgress(0.50f, "Menandai status berkas katalog...")
             var totalMissing = 0
             repository.openWritableDatabase().use { db ->
                 db.beginTransaction()
@@ -722,6 +849,7 @@ class UolBackupImporter(
                     db.endTransaction()
                 }
             }
+            onProgress(1.0f, "Status berkas selesai diperbarui ($totalMissing dokumen).")
             return SafRelinkReport(
                 scannedFiles = 0,
                 linkedCount = 0,
@@ -746,110 +874,156 @@ class UolBackupImporter(
         var byNameOnlyCount = 0
 
         repository.openWritableDatabase().use { db ->
+            val totalDocs = queryIntScalar(db, "SELECT COUNT(*) FROM documents").coerceAtLeast(1)
+            onProgress(0.25f, "Menautkan $totalDocs dokumen dengan ${safFiles.size} berkas...")
+            val upsertLinkStmt: SQLiteStatement = db.compileStatement(
+                """
+                INSERT INTO android_document_files (document_id, local_cache_path, saf_tree_uri, saf_doc_uri, link_status, file_hash, file_size, verified_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                ON CONFLICT(document_id) DO UPDATE SET
+                    local_cache_path = COALESCE(excluded.local_cache_path, android_document_files.local_cache_path),
+                    saf_tree_uri = COALESCE(excluded.saf_tree_uri, android_document_files.saf_tree_uri),
+                    saf_doc_uri = COALESCE(excluded.saf_doc_uri, android_document_files.saf_doc_uri),
+                    link_status = excluded.link_status,
+                    file_hash = CASE WHEN excluded.file_hash != '' THEN excluded.file_hash ELSE android_document_files.file_hash END,
+                    file_size = CASE WHEN excluded.file_size > 0 THEN excluded.file_size ELSE android_document_files.file_size END,
+                    verified_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                """.trimIndent(),
+            )
+            val updateMissingStmt: SQLiteStatement = db.compileStatement(
+                "UPDATE documents SET is_missing = ? WHERE id = ?",
+            )
             db.beginTransaction()
             try {
-                db.rawQuery(
-                    """
-                    SELECT id, relative_path, file_size, COALESCE(file_hash, '')
-                    FROM documents
-                    ORDER BY id ASC
-                    """.trimIndent(),
-                    null,
-                ).use { cur ->
-                    while (cur.moveToNext()) {
-                        val docId = cur.getLong(0)
-                        val relPath = (cur.getString(1) ?: "").replace("\\", "/").trimStart('/')
-                        val fileName = relPath.substringAfterLast('/')
-                        val expectedSize = cur.getLong(2)
-                        val expectedHash = cur.getString(3) ?: ""
-
-                        // Strategy 0: already exists in app internal fallback dir
-                        val localCandidate = internalFilesMap[relPath.lowercase()]
-                        if (localCandidate != null) {
-                            repository.upsertAndroidLinkTx(
-                                db = db,
-                                documentId = docId,
-                                localCachePath = localCandidate.absolutePath,
-                                safTreeUri = safTreeUri?.toString(),
-                                safDocUri = null,
-                                linkStatus = "CACHED",
-                                fileHash = expectedHash,
-                                fileSize = localCandidate.length(),
-                            )
-                            db.execSQL("UPDATE documents SET is_missing = 0 WHERE id = ?", arrayOf<Any>(docId))
-                            linked++
-                            byPathCount++
-                            continue
-                        }
-
-                        var matchedSaf: SafIndexedFile? = null
-
-                        // Strategy 1: exact normalized relative_path
-                        matchedSaf = byRelPath[relPath.lowercase()]
-                        if (matchedSaf != null) {
-                            byPathCount++
-                        }
-
-                        // Strategy 2: file_name + file_size match
-                        if (matchedSaf == null && expectedSize > 0L) {
-                            val candidates = byName[fileName.lowercase()].orEmpty()
-                            val sizeMatch = candidates.firstOrNull { it.size == expectedSize }
-                            if (sizeMatch != null) {
-                                matchedSaf = sizeMatch
-                                bySizeNameCount++
-                            }
-                        }
-
-                        // Strategy 3: SHA-256 file_hash match among same-size files (even if renamed)
-                        if (matchedSaf == null && expectedHash.length == 64 && expectedSize > 0L) {
-                            val sameSize = bySize[expectedSize].orEmpty()
-                            for (cand in sameSize) {
-                                val candHash = hashCache.getOrPut(cand.uri.toString()) {
-                                    context.contentResolver.openInputStream(cand.uri)?.use { sha256Hex(it) } ?: ""
+                upsertLinkStmt.use { linkStmt ->
+                    updateMissingStmt.use { missingStmt ->
+                        var processed = 0
+                        val safTreeStr = safTreeUri?.toString()
+                        db.rawQuery(
+                            """
+                            SELECT id, relative_path, file_size, COALESCE(file_hash, ''), COALESCE(is_missing, 0)
+                            FROM documents
+                            ORDER BY id ASC
+                            """.trimIndent(),
+                            null,
+                        ).use { cur ->
+                            while (cur.moveToNext()) {
+                                processed++
+                                if (processed == 1 || processed % 100 == 0 || processed == totalDocs) {
+                                    val frac = 0.25f + (processed.toFloat() / totalDocs.toFloat()) * 0.72f
+                                    onProgress(frac, "Menautkan dokumen ($processed/$totalDocs)...")
                                 }
-                                if (candHash.equals(expectedHash, ignoreCase = true)) {
-                                    matchedSaf = cand
-                                    byHashCount++
-                                    break
+                                val docId = cur.getLong(0)
+                                val relPath = (cur.getString(1) ?: "").replace("\\", "/").trimStart('/')
+                                val fileName = relPath.substringAfterLast('/')
+                                val expectedSize = cur.getLong(2)
+                                val expectedHash = cur.getString(3) ?: ""
+                                val currentIsMissing = cur.getInt(4)
+
+                                // Strategy 0: already exists in app internal fallback dir
+                                val localCandidate = internalFilesMap[relPath.lowercase()]
+                                if (localCandidate != null) {
+                                    linkStmt.clearBindings()
+                                    linkStmt.bindLong(1, docId)
+                                    bindStringOrNull(linkStmt, 2, localCandidate.absolutePath)
+                                    bindStringOrNull(linkStmt, 3, safTreeStr)
+                                    linkStmt.bindNull(4)
+                                    linkStmt.bindString(5, "CACHED")
+                                    linkStmt.bindString(6, expectedHash)
+                                    linkStmt.bindLong(7, localCandidate.length())
+                                    linkStmt.executeInsert()
+
+                                    if (currentIsMissing != 0) {
+                                        missingStmt.clearBindings()
+                                        missingStmt.bindLong(1, 0L)
+                                        missingStmt.bindLong(2, docId)
+                                        missingStmt.executeUpdateDelete()
+                                    }
+                                    linked++
+                                    byPathCount++
+                                    continue
+                                }
+
+                                var matchedSaf: SafIndexedFile? = null
+
+                                // Strategy 1: exact normalized relative_path
+                                matchedSaf = byRelPath[relPath.lowercase()]
+                                if (matchedSaf != null) {
+                                    byPathCount++
+                                }
+
+                                // Strategy 2: file_name + file_size match
+                                if (matchedSaf == null && expectedSize > 0L) {
+                                    val candidates = byName[fileName.lowercase()].orEmpty()
+                                    val sizeMatch = candidates.firstOrNull { it.size == expectedSize }
+                                    if (sizeMatch != null) {
+                                        matchedSaf = sizeMatch
+                                        bySizeNameCount++
+                                    }
+                                }
+
+                                // Strategy 3: SHA-256 file_hash match among same-size files up to 64 MB (even if renamed)
+                                if (matchedSaf == null && expectedHash.length == 64 && expectedSize in 1L..(64L * 1024L * 1024L)) {
+                                    val sameSize = bySize[expectedSize].orEmpty()
+                                    for (cand in sameSize) {
+                                        val candHash = hashCache.getOrPut(cand.uri.toString()) {
+                                            context.contentResolver.openInputStream(cand.uri)?.use { sha256Hex(it) } ?: ""
+                                        }
+                                        if (candHash.equals(expectedHash, ignoreCase = true)) {
+                                            matchedSaf = cand
+                                            byHashCount++
+                                            break
+                                        }
+                                    }
+                                }
+
+                                // Strategy 4: unique file_name fallback
+                                if (matchedSaf == null) {
+                                    val nameCandidates = byName[fileName.lowercase()].orEmpty()
+                                    if (nameCandidates.size == 1) {
+                                        matchedSaf = nameCandidates.first()
+                                        byNameOnlyCount++
+                                    }
+                                }
+
+                                if (matchedSaf != null) {
+                                    linkStmt.clearBindings()
+                                    linkStmt.bindLong(1, docId)
+                                    linkStmt.bindNull(2)
+                                    bindStringOrNull(linkStmt, 3, safTreeStr)
+                                    linkStmt.bindString(4, matchedSaf.uri.toString())
+                                    linkStmt.bindString(5, "LINKED")
+                                    linkStmt.bindString(6, expectedHash)
+                                    linkStmt.bindLong(7, matchedSaf.size)
+                                    linkStmt.executeInsert()
+
+                                    if (currentIsMissing != 0) {
+                                        missingStmt.clearBindings()
+                                        missingStmt.bindLong(1, 0L)
+                                        missingStmt.bindLong(2, docId)
+                                        missingStmt.executeUpdateDelete()
+                                    }
+                                    linked++
+                                } else {
+                                    linkStmt.clearBindings()
+                                    linkStmt.bindLong(1, docId)
+                                    linkStmt.bindNull(2)
+                                    bindStringOrNull(linkStmt, 3, safTreeStr)
+                                    linkStmt.bindNull(4)
+                                    linkStmt.bindString(5, "MISSING")
+                                    linkStmt.bindString(6, expectedHash)
+                                    linkStmt.bindLong(7, expectedSize)
+                                    linkStmt.executeInsert()
+
+                                    if (currentIsMissing != 1) {
+                                        missingStmt.clearBindings()
+                                        missingStmt.bindLong(1, 1L)
+                                        missingStmt.bindLong(2, docId)
+                                        missingStmt.executeUpdateDelete()
+                                    }
+                                    missing++
                                 }
                             }
-                        }
-
-                        // Strategy 4: unique file_name fallback
-                        if (matchedSaf == null) {
-                            val nameCandidates = byName[fileName.lowercase()].orEmpty()
-                            if (nameCandidates.size == 1) {
-                                matchedSaf = nameCandidates.first()
-                                byNameOnlyCount++
-                            }
-                        }
-
-                        if (matchedSaf != null) {
-                            repository.upsertAndroidLinkTx(
-                                db = db,
-                                documentId = docId,
-                                localCachePath = null,
-                                safTreeUri = safTreeUri?.toString(),
-                                safDocUri = matchedSaf.uri.toString(),
-                                linkStatus = "LINKED",
-                                fileHash = expectedHash,
-                                fileSize = matchedSaf.size,
-                            )
-                            db.execSQL("UPDATE documents SET is_missing = 0 WHERE id = ?", arrayOf<Any>(docId))
-                            linked++
-                        } else {
-                            repository.upsertAndroidLinkTx(
-                                db = db,
-                                documentId = docId,
-                                localCachePath = null,
-                                safTreeUri = safTreeUri?.toString(),
-                                safDocUri = null,
-                                linkStatus = "MISSING",
-                                fileHash = expectedHash,
-                                fileSize = expectedSize,
-                            )
-                            db.execSQL("UPDATE documents SET is_missing = 1 WHERE id = ?", arrayOf<Any>(docId))
-                            missing++
                         }
                     }
                 }
@@ -870,17 +1044,277 @@ class UolBackupImporter(
         )
     }
 
+    /**
+     * Scans all PDF and EPUB files inside a SAF folder directly into the currently active
+     * SQLite database profile using batched transactions (friendly for 4 GB RAM devices).
+     */
+    fun scanSafTreeIntoActiveDatabase(
+        treeUri: Uri,
+        ocrLanguage: String = "ind+eng",
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): SafScanReport {
+        onProgress(0.03f, "Memindai folder Android (SAF)...")
+        val safFiles = collectSafTreeFiles(treeUri) { scanned ->
+            onProgress(0.14f, "Memindai folder SAF ($scanned berkas PDF/EPUB ditemukan)...")
+        }
+        val treeUriStr = treeUri.toString()
+        repository.setSetting("android_saf_tree_uri", treeUriStr)
+
+        if (safFiles.isEmpty()) {
+            onProgress(1.0f, "Tidak ada berkas PDF/EPUB di folder tersebut.")
+            return SafScanReport(
+                scannedFiles = 0,
+                registeredNewCount = 0,
+                skippedExistingCount = 0,
+                failedCount = 0,
+                message = "Tidak ada berkas PDF atau EPUB yang ditemukan di folder tersebut.",
+            )
+        }
+
+        val total = safFiles.size
+        var registeredNew = 0
+        var skippedExisting = 0
+        var failed = 0
+
+        onProgress(0.18f, "Mendaftarkan $total berkas ke database aktif...")
+        repository.openWritableDatabase().use { db ->
+            val existingRelSet = HashSet<String>(total * 2)
+            db.rawQuery("SELECT lower(relative_path) FROM documents", null).use { cur ->
+                while (cur.moveToNext()) {
+                    val rel = cur.getString(0)?.replace("\\", "/")?.trimStart('/')
+                    if (!rel.isNullOrBlank()) existingRelSet.add(rel)
+                }
+            }
+
+            val folderCache = HashMap<String, Long>()
+            db.rawQuery("SELECT id, relative_path FROM folders", null).use { cur ->
+                while (cur.moveToNext()) {
+                    val fRel = cur.getString(1)?.replace("\\", "/")?.trim('/') ?: continue
+                    if (fRel.isNotBlank()) folderCache[fRel.lowercase()] = cur.getLong(0)
+                }
+            }
+
+            val hasFileNameCol = hasTableColumn(db, "documents", "file_name")
+            val hasLegacyPageNumOnJobs = hasTableColumn(db, "ocr_jobs", "page_number")
+
+            val insertPageStmt: SQLiteStatement = db.compileStatement(
+                """
+                INSERT OR IGNORE INTO pages (document_id, page_number, extraction_status, ocr_status, is_ocr_candidate)
+                VALUES (?, ?, 'NO_TEXT', 'PENDING', 1)
+                """.trimIndent(),
+            )
+            val insertOcrJobStmt: SQLiteStatement = if (hasLegacyPageNumOnJobs) {
+                db.compileStatement(
+                    """
+                    INSERT OR IGNORE INTO ocr_jobs (document_id, page_id, page_number, status, language)
+                    VALUES (?, ?, ?, 'PENDING', ?)
+                    """.trimIndent(),
+                )
+            } else {
+                db.compileStatement(
+                    """
+                    INSERT OR IGNORE INTO ocr_jobs (document_id, page_id, status, language)
+                    VALUES (?, ?, 'PENDING', ?)
+                    """.trimIndent(),
+                )
+            }
+
+            try {
+                val batchSize = 25
+                var idx = 0
+                while (idx < total) {
+                    val batchEnd = (idx + batchSize).coerceAtMost(total)
+                    db.beginTransaction()
+                    try {
+                        for (i in idx until batchEnd) {
+                            val item = safFiles[i]
+                            val normRel = item.relativePath.replace("\\", "/").trimStart('/')
+                            if (normRel.isBlank()) {
+                                failed++
+                                continue
+                            }
+                            if (existingRelSet.contains(normRel.lowercase())) {
+                                skippedExisting++
+                                continue
+                            }
+
+                            val isEpub = item.fileName.endsWith(".epub", ignoreCase = true)
+                            val format = if (isEpub) "EPUB" else "PDF"
+                            val safeTotalPages = if (isEpub) {
+                                0
+                            } else {
+                                runCatching {
+                                    context.contentResolver.openFileDescriptor(item.uri, "r")?.use { pfd ->
+                                        PdfRenderer(pfd).use { it.pageCount.coerceAtLeast(1) }
+                                    } ?: 1
+                                }.getOrDefault(1)
+                            }
+
+                            val parentRel = normRel.substringBeforeLast('/', "").trim('/')
+                            val folderId = ensureFolderHierarchyTx(db, folderCache, parentRel)
+                            val title = item.fileName.substringBeforeLast('.').ifBlank { item.fileName }
+
+                            val values = ContentValues().apply {
+                                if (folderId != null) put("folder_id", folderId) else putNull("folder_id")
+                                put("title", title)
+                                put("author", "Dokumen Lokal Android")
+                                put("format", format)
+                                put("relative_path", normRel)
+                                put("file_hash", "")
+                                put("file_size", item.size)
+                                put("total_pages", safeTotalPages)
+                                put("total_sections", 0)
+                                put("pending_pages", safeTotalPages)
+                                put("indexing_status", if (isEpub) "COMPLETED" else "OCR_PENDING")
+                                put("job_status", if (isEpub) "COMPLETED" else "QUEUED")
+                                put("ocr_status", if (isEpub) "NOT_NEEDED" else "PENDING")
+                                put("is_missing", 0)
+                                put(
+                                    "indexing_message",
+                                    if (isEpub) {
+                                        "EPUB lokal siap dibaca offline."
+                                    } else {
+                                        "$safeTotalPages halaman siap untuk OCR offline."
+                                    },
+                                )
+                            }
+                            if (hasFileNameCol) {
+                                values.put("file_name", item.fileName)
+                            }
+
+                            val newDocId = db.insertOrThrow("documents", null, values)
+                            existingRelSet.add(normRel.lowercase())
+
+                            repository.upsertAndroidLinkTx(
+                                db = db,
+                                documentId = newDocId,
+                                localCachePath = null,
+                                safTreeUri = treeUriStr,
+                                safDocUri = item.uri.toString(),
+                                linkStatus = "LINKED",
+                                fileHash = "",
+                                fileSize = item.size,
+                            )
+
+                            if (!isEpub && safeTotalPages > 0) {
+                                for (pageNum in 1..safeTotalPages) {
+                                    insertPageStmt.clearBindings()
+                                    insertPageStmt.bindLong(1, newDocId)
+                                    insertPageStmt.bindLong(2, pageNum.toLong())
+                                    insertPageStmt.executeInsert()
+                                }
+                                db.rawQuery(
+                                    "SELECT id, page_number FROM pages WHERE document_id = ? ORDER BY page_number ASC",
+                                    arrayOf(newDocId.toString()),
+                                ).use { pCur ->
+                                    while (pCur.moveToNext()) {
+                                        val pageId = pCur.getLong(0)
+                                        val pNum = pCur.getInt(1)
+                                        insertOcrJobStmt.clearBindings()
+                                        insertOcrJobStmt.bindLong(1, newDocId)
+                                        insertOcrJobStmt.bindLong(2, pageId)
+                                        if (hasLegacyPageNumOnJobs) {
+                                            insertOcrJobStmt.bindLong(3, pNum.toLong())
+                                            insertOcrJobStmt.bindString(4, ocrLanguage)
+                                        } else {
+                                            insertOcrJobStmt.bindString(3, ocrLanguage)
+                                        }
+                                        insertOcrJobStmt.executeInsert()
+                                    }
+                                }
+                            }
+                            registeredNew++
+                        }
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
+
+                    idx = batchEnd
+                    val frac = 0.18f + (idx.toFloat() / total.toFloat()) * 0.74f
+                    onProgress(frac, "Memindai berkas ($idx/$total) · $registeredNew baru...")
+                }
+
+                onProgress(0.94f, "Membangun indeks pencarian FTS5...")
+                db.beginTransaction()
+                try {
+                    repository.rebuildFtsIndexes(db)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            } finally {
+                insertPageStmt.close()
+                insertOcrJobStmt.close()
+            }
+        }
+
+        onProgress(0.98f, "Menyimpan perubahan ke database permanen...")
+        repository.checkpointWal()
+        onProgress(1.0f, "Selesai: $registeredNew dokumen baru didaftarkan.")
+
+        return SafScanReport(
+            scannedFiles = total,
+            registeredNewCount = registeredNew,
+            skippedExistingCount = skippedExisting,
+            failedCount = failed,
+            message = "Scan folder selesai: $registeredNew dokumen baru ditambahkan ke database aktif ($skippedExisting sudah ada).",
+        )
+    }
+
+    private fun ensureFolderHierarchyTx(
+        db: SQLiteDatabase,
+        cache: MutableMap<String, Long>,
+        relativeFolderPath: String,
+    ): Long? {
+        val cleaned = relativeFolderPath.replace("\\", "/").trim('/')
+        if (cleaned.isBlank()) return null
+        val key = cleaned.lowercase()
+        cache[key]?.let { return it }
+
+        val segments = cleaned.split('/').filter { it.isNotBlank() }
+        var parentId: Long? = null
+        var runningPath = ""
+        for (segment in segments) {
+            runningPath = if (runningPath.isEmpty()) segment else "$runningPath/$segment"
+            val rKey = runningPath.lowercase()
+            val cachedId = cache[rKey]
+            if (cachedId != null) {
+                parentId = cachedId
+                continue
+            }
+            var foundId = -1L
+            db.rawQuery("SELECT id FROM folders WHERE relative_path = ?", arrayOf(runningPath)).use { cur ->
+                if (cur.moveToFirst()) foundId = cur.getLong(0)
+            }
+            if (foundId <= 0L) {
+                val values = ContentValues().apply {
+                    if (parentId != null) put("parent_id", parentId) else putNull("parent_id")
+                    put("folder_name", segment)
+                    put("relative_path", runningPath)
+                }
+                foundId = db.insertOrThrow("folders", null, values)
+            }
+            cache[rKey] = foundId
+            parentId = foundId
+        }
+        return parentId
+    }
+
     private fun extractPackagedDocuments(
         packagedDocsRoot: File,
         safTreeUri: Uri?,
         warnings: MutableList<String>,
+        onFileProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): Int {
+        val files = packagedDocsRoot.walkTopDown().filter { it.isFile }.toList()
+        val total = files.size
         var count = 0
         val rootDoc = safTreeUri?.let { DocumentFile.fromTreeUri(context, it) }
         val canWriteSaf = rootDoc != null && rootDoc.canWrite()
         val internalRoot = File(context.filesDir, "library_documents").apply { mkdirs() }
 
-        packagedDocsRoot.walkTopDown().filter { it.isFile }.forEach { srcFile ->
+        files.forEachIndexed { idx, srcFile ->
             val rel = srcFile.relativeTo(packagedDocsRoot).invariantSeparatorsPath
             if (canWriteSaf && rootDoc != null) {
                 runCatching {
@@ -900,6 +1334,9 @@ class UolBackupImporter(
                     srcFile.copyTo(dest, overwrite = true)
                     count++
                 }
+            }
+            if ((idx + 1) % 10 == 0 || idx + 1 == total) {
+                onFileProgress(idx + 1, total)
             }
         }
         return count
@@ -938,7 +1375,65 @@ class UolBackupImporter(
         return true
     }
 
-    private fun collectSafTreeFiles(treeUri: Uri): List<SafIndexedFile> {
+    private fun collectSafTreeFiles(
+        treeUri: Uri,
+        onScanProgress: (Int) -> Unit = {},
+    ): List<SafIndexedFile> {
+        val fastResult = runCatching {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val collected = mutableListOf<SafIndexedFile>()
+            val queue = ArrayDeque<Pair<String, String>>()
+            queue.addLast(rootDocId to "")
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+            )
+            var lastReported = 0
+
+            while (!queue.isEmpty()) {
+                val (parentDocId, prefix) = queue.removeFirst()
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cur ->
+                    val idIdx = cur.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cur.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cur.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = cur.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    while (cur.moveToNext()) {
+                        val docId = cur.getString(idIdx) ?: continue
+                        val name = cur.getString(nameIdx) ?: continue
+                        val mime = cur.getString(mimeIdx) ?: ""
+                        val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            queue.addLast(docId to rel)
+                        } else if (name.endsWith(".pdf", true) || name.endsWith(".epub", true)) {
+                            val size = if (sizeIdx >= 0 && !cur.isNull(sizeIdx)) cur.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                            collected.add(
+                                SafIndexedFile(
+                                    uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
+                                    relativePath = rel.replace("\\", "/"),
+                                    fileName = name,
+                                    size = size,
+                                ),
+                            )
+                            if (collected.size - lastReported >= 150) {
+                                lastReported = collected.size
+                                onScanProgress(lastReported)
+                            }
+                        }
+                    }
+                }
+            }
+            if (collected.size > lastReported) {
+                onScanProgress(collected.size)
+            }
+            collected
+        }.getOrNull()
+
+        if (fastResult != null) return fastResult
+
+        // Fallback to DocumentFile for non-standard SAF providers
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
         val collected = mutableListOf<SafIndexedFile>()
         fun walk(dir: DocumentFile, prefix: String) {
@@ -1026,6 +1521,7 @@ class UolBackupImporter(
         srcDb: SQLiteDatabase,
         dstDb: SQLiteDatabase,
         folderMap: Map<Long, Long>,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
     ): MergeStats {
         var importedDocs = 0
         var skippedDuplicates = 0
@@ -1041,11 +1537,25 @@ class UolBackupImporter(
         val chapterIdMap = mutableMapOf<Long, Long>()
         val mergedNewDocIds = mutableSetOf<Long>()
 
+        val existingByHash = mutableMapOf<String, Long>()
+        val existingByRel = mutableMapOf<String, Long>()
+        dstDb.rawQuery("SELECT id, COALESCE(file_hash, ''), relative_path FROM documents", null).use { cur ->
+            while (cur.moveToNext()) {
+                val id = cur.getLong(0)
+                val h = cur.getString(1) ?: ""
+                val r = (cur.getString(2) ?: "").replace("\\", "/").trimStart('/')
+                if (h.length >= 16) existingByHash.putIfAbsent(h, id)
+                if (r.isNotBlank()) existingByRel.putIfAbsent(r, id)
+            }
+        }
+
         val hasFolderCol = hasTableColumn(srcDb, "documents", "folder_id")
         val hasHashCol = hasTableColumn(srcDb, "documents", "file_hash")
         val hasSizeCol = hasTableColumn(srcDb, "documents", "file_size")
         val hasSectionsCol = hasTableColumn(srcDb, "documents", "total_sections")
+        val dstHasFileName = hasTableColumn(dstDb, "documents", "file_name")
 
+        onProgress(0.15f, "Menggabungkan metadata dokumen...")
         srcDb.rawQuery(
             """
             SELECT id,
@@ -1081,23 +1591,9 @@ class UolBackupImporter(
                 val fileHash = cur.getString(6)
                 val fileSize = cur.getLong(7)
 
-                var existingId = -1L
-                if (fileHash.length >= 16) {
-                    dstDb.rawQuery(
-                        "SELECT id FROM documents WHERE file_hash = ? LIMIT 1",
-                        arrayOf(fileHash),
-                    ).use { eCur ->
-                        if (eCur.moveToFirst()) existingId = eCur.getLong(0)
-                    }
-                }
-                if (existingId < 0L) {
-                    dstDb.rawQuery(
-                        "SELECT id FROM documents WHERE relative_path = ? LIMIT 1",
-                        arrayOf(relPath),
-                    ).use { eCur ->
-                        if (eCur.moveToFirst()) existingId = eCur.getLong(0)
-                    }
-                }
+                val existingId = (if (fileHash.length >= 16) existingByHash[fileHash] else null)
+                    ?: existingByRel[relPath]
+                    ?: -1L
 
                 if (existingId > 0L) {
                     docIdMap[oldDocId] = existingId
@@ -1124,13 +1620,18 @@ class UolBackupImporter(
                         put("ocr_status", cur.getString(16))
                         put("indexing_message", cur.getString(17))
                     }
-                    if (hasTableColumn(dstDb, "documents", "file_name")) {
+                    if (dstHasFileName) {
                         values.put("file_name", relPath.substringAfterLast('/'))
                     }
                     val newDocId = dstDb.insertOrThrow("documents", null, values)
                     docIdMap[oldDocId] = newDocId
+                    if (fileHash.length >= 16) existingByHash[fileHash] = newDocId
+                    if (relPath.isNotBlank()) existingByRel[relPath] = newDocId
                     mergedNewDocIds.add(oldDocId)
                     importedDocs++
+                    if (importedDocs % 250 == 0) {
+                        onProgress(0.30f, "Menggabungkan dokumen ($importedDocs)...")
+                    }
                 }
             }
         }
@@ -1140,58 +1641,71 @@ class UolBackupImporter(
                 "SELECT id, document_id, title, subchapter_title, section_order, start_page, end_page, section_identifier FROM chapters ORDER BY id ASC",
                 null,
             ).use { cur ->
-                while (cur.moveToNext()) {
-                    val oldId = cur.getLong(0)
-                    val oldDocId = cur.getLong(1)
-                    if (!mergedNewDocIds.contains(oldDocId)) continue
-                    val newDocId = docIdMap[oldDocId] ?: continue
-                    val values = ContentValues().apply {
-                        put("document_id", newDocId)
-                        put("title", cur.getString(2))
-                        put("subchapter_title", cur.getString(3))
-                        put("section_order", cur.getInt(4))
-                        if (!cur.isNull(5)) put("start_page", cur.getInt(5))
-                        if (!cur.isNull(6)) put("end_page", cur.getInt(6))
-                        put("section_identifier", cur.getString(7))
+                val stmt: SQLiteStatement = dstDb.compileStatement(
+                    "INSERT INTO chapters (document_id, title, subchapter_title, section_order, start_page, end_page, section_identifier) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                stmt.use {
+                    while (cur.moveToNext()) {
+                        val oldId = cur.getLong(0)
+                        val oldDocId = cur.getLong(1)
+                        if (!mergedNewDocIds.contains(oldDocId)) continue
+                        val newDocId = docIdMap[oldDocId] ?: continue
+                        stmt.clearBindings()
+                        stmt.bindLong(1, newDocId)
+                        bindStringOrNull(stmt, 2, cur.getString(2) ?: "")
+                        bindStringOrNull(stmt, 3, cur.getString(3))
+                        stmt.bindLong(4, cur.getInt(4).toLong())
+                        if (cur.isNull(5)) stmt.bindNull(5) else stmt.bindLong(5, cur.getInt(5).toLong())
+                        if (cur.isNull(6)) stmt.bindNull(6) else stmt.bindLong(6, cur.getInt(6).toLong())
+                        bindStringOrNull(stmt, 7, cur.getString(7) ?: "")
+                        val newChId = stmt.executeInsert()
+                        chapterIdMap[oldId] = newChId
                     }
-                    val newChId = dstDb.insertOrThrow("chapters", null, values)
-                    chapterIdMap[oldId] = newChId
                 }
             }
         }
 
         if (hasTable(srcDb, "pages")) {
+            onProgress(0.50f, "Menggabungkan halaman & teks OCR...")
             srcDb.rawQuery(
                 "SELECT id, document_id, page_number, extracted_text, ocr_text, extraction_status, ocr_status, error_message FROM pages ORDER BY id ASC",
                 null,
             ).use { cur ->
-                while (cur.moveToNext()) {
-                    val oldPageId = cur.getLong(0)
-                    val oldDocId = cur.getLong(1)
-                    if (!mergedNewDocIds.contains(oldDocId)) continue
-                    val newDocId = docIdMap[oldDocId] ?: continue
-                    val ocrTxt = cur.getString(4) ?: ""
-                    val ocrSt = cur.getString(6) ?: "NONE"
-                    if (ocrSt in listOf("DONE", "COMPLETED") || ocrTxt.isNotBlank()) {
-                        ocrPreserved++
+                val stmt: SQLiteStatement = dstDb.compileStatement(
+                    "INSERT INTO pages (document_id, page_number, extracted_text, ocr_text, extraction_status, ocr_status, error_message) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                stmt.use {
+                    while (cur.moveToNext()) {
+                        val oldPageId = cur.getLong(0)
+                        val oldDocId = cur.getLong(1)
+                        if (!mergedNewDocIds.contains(oldDocId)) continue
+                        val newDocId = docIdMap[oldDocId] ?: continue
+                        val ocrTxt = cur.getString(4) ?: ""
+                        val ocrSt = cur.getString(6) ?: "NONE"
+                        if (ocrSt in listOf("DONE", "COMPLETED") || ocrTxt.isNotBlank()) {
+                            ocrPreserved++
+                        }
+                        stmt.clearBindings()
+                        stmt.bindLong(1, newDocId)
+                        stmt.bindLong(2, cur.getInt(2).toLong())
+                        stmt.bindString(3, cur.getString(3) ?: "")
+                        stmt.bindString(4, ocrTxt)
+                        stmt.bindString(5, cur.getString(5) ?: "TEXT_OK")
+                        stmt.bindString(6, ocrSt)
+                        bindStringOrNull(stmt, 7, cur.getString(7))
+                        val newPageId = stmt.executeInsert()
+                        pageIdMap[oldPageId] = newPageId
+                        importedPages++
+                        if (importedPages % 2000 == 0) {
+                            onProgress(0.65f, "Menggabungkan halaman OCR ($importedPages)...")
+                        }
                     }
-                    val values = ContentValues().apply {
-                        put("document_id", newDocId)
-                        put("page_number", cur.getInt(2))
-                        put("extracted_text", cur.getString(3) ?: "")
-                        put("ocr_text", ocrTxt)
-                        put("extraction_status", cur.getString(5) ?: "TEXT_OK")
-                        put("ocr_status", ocrSt)
-                        put("error_message", cur.getString(7))
-                    }
-                    val newPageId = dstDb.insertOrThrow("pages", null, values)
-                    pageIdMap[oldPageId] = newPageId
-                    importedPages++
                 }
             }
         }
 
         if (hasTable(srcDb, "content_chunks")) {
+            onProgress(0.75f, "Menggabungkan indeks teks pencarian...")
             val hasChId = hasTableColumn(srcDb, "content_chunks", "chapter_id")
             srcDb.rawQuery(
                 """
@@ -1201,21 +1715,28 @@ class UolBackupImporter(
                 """.trimIndent(),
                 null,
             ).use { cur ->
-                while (cur.moveToNext()) {
-                    val oldDocId = cur.getLong(0)
-                    if (!mergedNewDocIds.contains(oldDocId)) continue
-                    val newDocId = docIdMap[oldDocId] ?: continue
-                    val newPageId = if (cur.isNull(1)) null else pageIdMap[cur.getLong(1)]
-                    val newChId = if (cur.isNull(2)) null else chapterIdMap[cur.getLong(2)]
-                    val values = ContentValues().apply {
-                        put("document_id", newDocId)
-                        if (newPageId != null) put("page_id", newPageId) else putNull("page_id")
-                        if (newChId != null) put("chapter_id", newChId) else putNull("chapter_id")
-                        put("source_type", cur.getString(3) ?: "TEXT")
-                        put("chunk_text", cur.getString(4) ?: "")
+                val stmt: SQLiteStatement = dstDb.compileStatement(
+                    "INSERT INTO content_chunks (document_id, page_id, chapter_id, source_type, chunk_text) VALUES (?, ?, ?, ?, ?)",
+                )
+                stmt.use {
+                    while (cur.moveToNext()) {
+                        val oldDocId = cur.getLong(0)
+                        if (!mergedNewDocIds.contains(oldDocId)) continue
+                        val newDocId = docIdMap[oldDocId] ?: continue
+                        val newPageId = if (cur.isNull(1)) null else pageIdMap[cur.getLong(1)]
+                        val newChId = if (cur.isNull(2)) null else chapterIdMap[cur.getLong(2)]
+                        stmt.clearBindings()
+                        stmt.bindLong(1, newDocId)
+                        if (newPageId != null) stmt.bindLong(2, newPageId) else stmt.bindNull(2)
+                        if (newChId != null) stmt.bindLong(3, newChId) else stmt.bindNull(3)
+                        stmt.bindString(4, cur.getString(3) ?: "TEXT")
+                        stmt.bindString(5, cur.getString(4) ?: "")
+                        stmt.executeInsert()
+                        importedChunks++
+                        if (importedChunks % 2500 == 0) {
+                            onProgress(0.88f, "Menggabungkan indeks teks ($importedChunks)...")
+                        }
                     }
-                    dstDb.insertOrThrow("content_chunks", null, values)
-                    importedChunks++
                 }
             }
         }
@@ -1339,10 +1860,19 @@ class UolBackupImporter(
         )
     }
 
-    private fun writeJournal(state: String, backupPath: String) {
+    private fun writeJournal(
+        state: String,
+        backupPath: String,
+        targetDbFileName: String = repository.getActiveDbFileName(),
+        previousProfileId: String = "",
+        createdProfileId: String = "",
+    ) {
         val json = JSONObject().apply {
             put("state", state)
             put("backup_path", backupPath)
+            put("target_db_file_name", targetDbFileName)
+            put("previous_profile_id", previousProfileId)
+            put("created_profile_id", createdProfileId)
             put("timestamp", System.currentTimeMillis())
         }
         journalFile.writeText(json.toString(), Charsets.UTF_8)
@@ -1576,6 +2106,10 @@ class UolBackupImporter(
         db.rawQuery(sql, args).use { cur ->
             return if (cur.moveToFirst()) cur.getInt(0) else 0
         }
+    }
+
+    private fun bindStringOrNull(stmt: SQLiteStatement, index: Int, value: String?) {
+        if (value == null) stmt.bindNull(index) else stmt.bindString(index, value)
     }
 
     private fun queryIntScalarSafe(db: SQLiteDatabase, sql: String): Int {

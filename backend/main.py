@@ -58,6 +58,7 @@ from search import (
     get_search_history,
     record_search_history,
     search_documents,
+    search_multi_database,
 )
 
 def _configure_utf8_stdio() -> None:
@@ -302,6 +303,27 @@ def handle_command(
                 limit=int(payload.get("limit", 20)),
                 offset=int(payload.get("offset", 0)),
             ),
+        )
+        return ok(result)
+
+    if action == "search_multi_db":
+        raw_profiles = payload.get("profiles")
+        profiles = [p for p in raw_profiles if isinstance(p, dict)] if isinstance(raw_profiles, list) else []
+        result = search_multi_database(
+            db,
+            SearchQuery(
+                query=str(payload.get("query", "")),
+                format_filter=payload.get("format"),
+                status_filter=payload.get("status"),
+                index_filter=payload.get("index_filter"),
+                folder_prefix=payload.get("folder"),
+                author_filter=payload.get("author"),
+                sort_by=str(payload.get("sort_by", "relevance")),
+                include_missing=bool(payload.get("include_missing", False)),
+                limit=int(payload.get("limit", 20)),
+                offset=int(payload.get("offset", 0)),
+            ),
+            profiles,
         )
         return ok(result)
 

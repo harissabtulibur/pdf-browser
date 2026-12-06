@@ -1,3 +1,5 @@
+import { DatabaseProfileListPayload } from '../types/library';
+
 export interface ExternalReaderFileDescriptor {
   filePath: string;
   fileName: string;
@@ -7,7 +9,21 @@ export interface ExternalReaderFileDescriptor {
 
 export interface UolDesktopBridge {
   isDesktop: boolean;
-  getRuntimeInfo?: () => Promise<{ appVersion: string; userDataPath: string; dbPath: string }>;
+  getRuntimeInfo?: () => Promise<{
+    appVersion: string;
+    userDataPath: string;
+    dbPath: string;
+    activeProfileId?: string;
+    activeProfileName?: string;
+  }>;
+  listDatabaseProfiles?: () => Promise<DatabaseProfileListPayload>;
+  createAndSwitchDatabase?: (name?: string) => Promise<DatabaseProfileListPayload>;
+  switchDatabaseProfile?: (profileId: string) => Promise<DatabaseProfileListPayload>;
+  renameDatabaseProfile?: (
+    profileId: string,
+    name: string,
+  ) => Promise<DatabaseProfileListPayload>;
+  deleteDatabaseProfile?: (profileId: string) => Promise<DatabaseProfileListPayload>;
   selectFolder: (title?: string) => Promise<string | null>;
   selectDocumentFile?: () => Promise<string | null>;
   selectExportZipPath?: (exportFormat?: string) => Promise<string | null>;
@@ -58,6 +74,7 @@ export interface UolDesktopBridge {
   getValidationReport?: () => Promise<unknown>;
   exportUnindexedCsv?: () => Promise<unknown>;
   search?: (queryPayload: Record<string, unknown>) => Promise<unknown>;
+  searchMultiDatabase?: (queryPayload: Record<string, unknown>) => Promise<unknown>;
   getSearchFacets?: () => Promise<unknown>;
   getSearchHistory?: (limit?: number) => Promise<unknown>;
   recordSearchHistory?: (query: string, resultCount: number) => Promise<unknown>;
@@ -116,9 +133,55 @@ export async function getDesktopRuntimeInfo(): Promise<{
   appVersion: string;
   userDataPath: string;
   dbPath: string;
+  activeProfileId?: string;
+  activeProfileName?: string;
 } | null> {
   if (window.uolDesktop?.getRuntimeInfo) {
     return window.uolDesktop.getRuntimeInfo();
+  }
+  return null;
+}
+
+export async function listDesktopDatabaseProfiles(): Promise<DatabaseProfileListPayload | null> {
+  if (window.uolDesktop?.listDatabaseProfiles) {
+    return window.uolDesktop.listDatabaseProfiles();
+  }
+  return null;
+}
+
+export async function createAndSwitchDesktopDatabase(
+  name?: string,
+): Promise<DatabaseProfileListPayload | null> {
+  if (window.uolDesktop?.createAndSwitchDatabase) {
+    return window.uolDesktop.createAndSwitchDatabase(name);
+  }
+  return null;
+}
+
+export async function switchDesktopDatabaseProfile(
+  profileId: string,
+): Promise<DatabaseProfileListPayload | null> {
+  if (window.uolDesktop?.switchDatabaseProfile) {
+    return window.uolDesktop.switchDatabaseProfile(profileId);
+  }
+  return null;
+}
+
+export async function renameDesktopDatabaseProfile(
+  profileId: string,
+  name: string,
+): Promise<DatabaseProfileListPayload | null> {
+  if (window.uolDesktop?.renameDatabaseProfile) {
+    return window.uolDesktop.renameDatabaseProfile(profileId, name);
+  }
+  return null;
+}
+
+export async function deleteDesktopDatabaseProfile(
+  profileId: string,
+): Promise<DatabaseProfileListPayload | null> {
+  if (window.uolDesktop?.deleteDatabaseProfile) {
+    return window.uolDesktop.deleteDatabaseProfile(profileId);
   }
   return null;
 }
@@ -156,6 +219,15 @@ export async function invokeDesktopBackend<T = unknown>(
 ): Promise<T | null> {
   if (window.uolDesktop?.invokeBackend) {
     return (await window.uolDesktop.invokeBackend(payload)) as T;
+  }
+  return null;
+}
+
+export async function searchDesktopMultiDatabase<T = unknown>(
+  queryPayload: Record<string, unknown>,
+): Promise<T | null> {
+  if (window.uolDesktop?.searchMultiDatabase) {
+    return (await window.uolDesktop.searchMultiDatabase(queryPayload)) as T;
   }
   return null;
 }

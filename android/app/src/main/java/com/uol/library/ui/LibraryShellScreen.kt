@@ -21,9 +21,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -39,6 +42,8 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -61,6 +66,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
@@ -82,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.uol.library.data.AndroidBookmarkItem
 import com.uol.library.data.AndroidDashboardSummary
+import com.uol.library.data.AndroidDatabaseProfile
 import com.uol.library.data.AndroidDocumentItem
 import com.uol.library.data.AndroidFolderItem
 import com.uol.library.data.AndroidNoteItem
@@ -133,16 +140,29 @@ fun LibraryShellScreen(
     onAppThemeModeChange: (String) -> Unit,
     syncReaderTheme: Boolean,
     onSyncReaderThemeChange: (Boolean) -> Unit,
+    databaseProfiles: List<AndroidDatabaseProfile> = emptyList(),
+    activeDatabaseProfile: AndroidDatabaseProfile? = null,
+    isScanningSafFolder: Boolean = false,
+    safScanProgressFraction: Float? = null,
+    safScanProgressText: String? = null,
+    onSwitchDatabaseProfile: (String) -> Unit = {},
+    onCreateEmptyDatabaseProfile: (String?) -> Unit = {},
+    onScanSafToNewDatabase: (String?) -> Unit = {},
+    onScanSafToActiveDatabase: () -> Unit = {},
+    onRenameDatabaseProfile: (String, String) -> Unit = { _, _ -> },
+    onDeleteDatabaseProfile: (String) -> Unit = {},
     safTreeUriString: String?,
     backupInspection: UolBackupInspection?,
     isInspectingBackup: Boolean,
     inspectionProgressText: String? = null,
     isImportingBackup: Boolean,
+    importProgressFraction: Float? = null,
+    importProgressText: String? = null,
     importReport: UolBackupImportReport?,
     relinkReport: SafRelinkReport?,
     onPickBackupFile: () -> Unit,
     onPickSafTreeFolder: () -> Unit,
-    onExecuteBackupImport: (UolImportMode) -> Unit,
+    onExecuteBackupImport: (UolImportMode, String?) -> Unit,
     onRelinkFolder: () -> Unit,
     statusMessage: String?,
     onDismissStatusMessage: () -> Unit,
@@ -152,6 +172,14 @@ fun LibraryShellScreen(
     onImportPdfClick: () -> Unit,
     onOpenInternalReader: (documentId: Long, pageNumber: Int, sectionIdentifier: String?) -> Unit,
     onOpenExternalPdf: (documentId: Long, sourcePathOrUri: String, pageNumber: Int) -> Unit,
+    searchAllDatabases: Boolean = true,
+    onSearchAllDatabasesChange: (Boolean) -> Unit = {},
+    onOpenSearchResultInternal: (AndroidSearchResult) -> Unit = { res ->
+        onOpenInternalReader(res.documentId, res.pageNumber ?: 1, res.sectionIdentifier)
+    },
+    onOpenSearchResultExternal: (AndroidSearchResult) -> Unit = { res ->
+        onOpenExternalPdf(res.documentId, res.relativePath, res.pageNumber ?: 1)
+    },
     onDeleteBookmark: (bookmarkId: Long) -> Unit,
     onDeleteNote: (noteId: Long) -> Unit,
     onStartOcr: () -> Unit,
@@ -187,6 +215,7 @@ fun LibraryShellScreen(
                 SidebarNavigationContent(
                     activeSection = activeSection,
                     summary = summary,
+                    activeDatabaseName = activeDatabaseProfile?.name ?: "Database Utama",
                     onSelect = { section ->
                         onSectionChange(section)
                         scope.launch { drawerState.close() }
@@ -210,6 +239,7 @@ fun LibraryShellScreen(
                         SidebarNavigationContent(
                             activeSection = activeSection,
                             summary = summary,
+                            activeDatabaseName = activeDatabaseProfile?.name ?: "Database Utama",
                             onSelect = onSectionChange,
                         )
                     }
@@ -347,6 +377,14 @@ fun LibraryShellScreen(
                                     readingHistory = readingHistory,
                                     ocrCapabilities = ocrCapabilities,
                                     ocrProgress = ocrProgress,
+                                    databaseProfiles = databaseProfiles,
+                                    activeDatabaseProfile = activeDatabaseProfile,
+                                    isScanningSafFolder = isScanningSafFolder,
+                                    safScanProgressFraction = safScanProgressFraction,
+                                    safScanProgressText = safScanProgressText,
+                                    onSwitchDatabaseProfile = onSwitchDatabaseProfile,
+                                    onScanSafToNewDatabase = onScanSafToNewDatabase,
+                                    onScanSafToActiveDatabase = onScanSafToActiveDatabase,
                                     onImportPdf = onImportPdfClick,
                                     onNavigate = onSectionChange,
                                     onRelinkFolder = onRelinkFolder,
@@ -374,9 +412,13 @@ fun LibraryShellScreen(
                                     onSubmitSearch = onSubmitSearch,
                                     searchResults = searchResults,
                                     totalDocuments = documents.size,
+                                    databaseCount = databaseProfiles.size.coerceAtLeast(1),
+                                    activeDatabaseName = activeDatabaseProfile?.name ?: "Database Utama",
+                                    searchAllDatabases = searchAllDatabases,
+                                    onSearchAllDatabasesChange = onSearchAllDatabasesChange,
                                     onImportPdf = onImportPdfClick,
-                                    onOpenInternal = onOpenInternalReader,
-                                    onOpenExternalPdf = onOpenExternalPdf,
+                                    onOpenInternalResult = onOpenSearchResultInternal,
+                                    onOpenExternalResult = onOpenSearchResultExternal,
                                 )
                             }
 
@@ -425,6 +467,8 @@ fun LibraryShellScreen(
                                     isInspecting = isInspectingBackup,
                                     inspectionProgressText = inspectionProgressText,
                                     isImporting = isImportingBackup,
+                                    importProgressFraction = importProgressFraction,
+                                    importProgressText = importProgressText,
                                     importReport = importReport,
                                     relinkReport = relinkReport,
                                     onPickBackupFile = onPickBackupFile,
@@ -438,6 +482,15 @@ fun LibraryShellScreen(
 
                             AndroidNavSection.SETTINGS -> {
                                 SettingsSectionContent(
+                                    databaseProfiles = databaseProfiles,
+                                    activeDatabaseProfile = activeDatabaseProfile,
+                                    isBusy = isImportingBackup || isScanningSafFolder,
+                                    onSwitchDatabaseProfile = onSwitchDatabaseProfile,
+                                    onCreateEmptyDatabaseProfile = onCreateEmptyDatabaseProfile,
+                                    onScanSafToNewDatabase = onScanSafToNewDatabase,
+                                    onScanSafToActiveDatabase = onScanSafToActiveDatabase,
+                                    onRenameDatabaseProfile = onRenameDatabaseProfile,
+                                    onDeleteDatabaseProfile = onDeleteDatabaseProfile,
                                     ocrCapabilities = ocrCapabilities,
                                     ocrLanguage = ocrLanguage,
                                     onOcrLanguageChange = onOcrLanguageChange,
@@ -462,6 +515,7 @@ fun LibraryShellScreen(
 private fun SidebarNavigationContent(
     activeSection: AndroidNavSection,
     summary: AndroidDashboardSummary,
+    activeDatabaseName: String,
     onSelect: (AndroidNavSection) -> Unit,
 ) {
     Column(
@@ -480,6 +534,14 @@ private fun SidebarNavigationContent(
             text = "Offline · Windows-Parity · OCR Android",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+        )
+        Text(
+            text = "DB Aktif: $activeDatabaseName",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
         )
         Spacer(Modifier.height(8.dp))
@@ -565,6 +627,14 @@ private fun DashboardSectionContent(
     readingHistory: List<AndroidReadingHistoryItem>,
     ocrCapabilities: AndroidOcrCapabilities,
     ocrProgress: AndroidOcrProgress,
+    databaseProfiles: List<AndroidDatabaseProfile>,
+    activeDatabaseProfile: AndroidDatabaseProfile?,
+    isScanningSafFolder: Boolean,
+    safScanProgressFraction: Float?,
+    safScanProgressText: String?,
+    onSwitchDatabaseProfile: (String) -> Unit,
+    onScanSafToNewDatabase: (String?) -> Unit,
+    onScanSafToActiveDatabase: () -> Unit,
     onImportPdf: () -> Unit,
     onNavigate: (AndroidNavSection) -> Unit,
     onRelinkFolder: () -> Unit,
@@ -572,11 +642,171 @@ private fun DashboardSectionContent(
     onOpenExternalPdf: (Long, String, Int) -> Unit,
 ) {
     var moreOpen by remember { mutableStateOf(false) }
+    var dbSwitcherExpanded by remember { mutableStateOf(false) }
+    var showNewDbScanBox by remember { mutableStateOf(false) }
+    var newDbScanName by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Database Aktif",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = activeDatabaseProfile?.name ?: "Database Utama",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (activeDatabaseProfile != null) {
+                                Text(
+                                    text = "${activeDatabaseProfile.dbFileName} · ${formatBytesCompact(activeDatabaseProfile.sizeBytes)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Box {
+                            OutlinedButton(
+                                enabled = !isScanningSafFolder,
+                                onClick = { dbSwitcherExpanded = true },
+                            ) {
+                                Icon(Icons.Default.Storage, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Ganti DB (${databaseProfiles.size.coerceAtLeast(1)})")
+                            }
+                            DropdownMenu(
+                                expanded = dbSwitcherExpanded,
+                                onDismissRequest = { dbSwitcherExpanded = false },
+                            ) {
+                                databaseProfiles.forEach { profile ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = profile.name,
+                                                    fontWeight = if (profile.id == activeDatabaseProfile?.id) FontWeight.Bold else FontWeight.Normal,
+                                                )
+                                                Text(
+                                                    text = "${profile.dbFileName} · ${formatBytesCompact(profile.sizeBytes)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            if (profile.id == activeDatabaseProfile?.id) {
+                                                Icon(Icons.Default.Check, contentDescription = null)
+                                            } else {
+                                                Icon(Icons.Default.Storage, contentDescription = null)
+                                            }
+                                        },
+                                        onClick = {
+                                            dbSwitcherExpanded = false
+                                            onSwitchDatabaseProfile(profile.id)
+                                        },
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Kelola Semua Database...") },
+                                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                    onClick = {
+                                        dbSwitcherExpanded = false
+                                        onNavigate(AndroidNavSection.SETTINGS)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            enabled = !isScanningSafFolder,
+                            onClick = { showNewDbScanBox = !showNewDbScanBox },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Scan Folder ke DB Baru")
+                        }
+                        OutlinedButton(
+                            enabled = !isScanningSafFolder,
+                            onClick = onScanSafToActiveDatabase,
+                        ) {
+                            Text("Scan ke DB Ini")
+                        }
+                    }
+
+                    if (showNewDbScanBox) {
+                        OutlinedTextField(
+                            value = newDbScanName,
+                            onValueChange = { newDbScanName = it },
+                            label = { Text("Nama Database Baru (opsional)") },
+                            placeholder = { Text("Kosong = pakai nama folder") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !isScanningSafFolder,
+                                onClick = {
+                                    val chosen = newDbScanName.trim().ifBlank { null }
+                                    showNewDbScanBox = false
+                                    newDbScanName = ""
+                                    onScanSafToNewDatabase(chosen)
+                                },
+                            ) {
+                                Text("Pilih Folder & Scan")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    showNewDbScanBox = false
+                                    newDbScanName = ""
+                                },
+                            ) {
+                                Text("Batal")
+                            }
+                        }
+                    }
+
+                    if (isScanningSafFolder) {
+                        val frac = (safScanProgressFraction ?: 0f).coerceIn(0f, 1f)
+                        val pct = (frac * 100f).toInt().coerceIn(0, 100)
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "$pct% · ${safScanProgressText ?: "Memindai folder ke database..."}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -1048,10 +1278,17 @@ private fun SearchSectionContent(
     onSubmitSearch: (String) -> Unit,
     searchResults: List<AndroidSearchResult>,
     totalDocuments: Int,
+    databaseCount: Int,
+    activeDatabaseName: String,
+    searchAllDatabases: Boolean,
+    onSearchAllDatabasesChange: (Boolean) -> Unit,
     onImportPdf: () -> Unit,
-    onOpenInternal: (Long, Int, String?) -> Unit,
-    onOpenExternalPdf: (Long, String, Int) -> Unit,
+    onOpenInternalResult: (AndroidSearchResult) -> Unit,
+    onOpenExternalResult: (AndroidSearchResult) -> Unit,
 ) {
+    val hasMultipleDatabases = databaseCount > 1
+    val searchingMultiDb = hasMultipleDatabases && searchAllDatabases
+
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FocusClearingSearchBar(
             query = searchQuery,
@@ -1063,6 +1300,25 @@ private fun SearchSectionContent(
             },
         )
 
+        if (hasMultipleDatabases) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = searchAllDatabases,
+                        onClick = { onSearchAllDatabasesChange(true) },
+                        label = { Text("Semua Database ($databaseCount)") },
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = !searchAllDatabases,
+                        onClick = { onSearchAllDatabasesChange(false) },
+                        label = { Text("DB Aktif: $activeDatabaseName") },
+                    )
+                }
+            }
+        }
+
         if (searchQuery.trim().length < 2) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -1070,14 +1326,16 @@ private fun SearchSectionContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = if (totalDocuments == 0) {
+                        text = if (totalDocuments == 0 && !searchingMultiDb) {
                             "Impor perpustakaan dari Windows (.uolbackup) atau impor PDF/EPUB lokal terlebih dahulu."
+                        } else if (searchingMultiDb) {
+                            "Ketik minimal 2 huruf kata kunci untuk mencari seluruh teks PDF, hasil OCR, dan EPUB di semua $databaseCount database lokal secara bersamaan."
                         } else {
                             "Ketik minimal 2 huruf kata kunci di kotak pencarian untuk mencari seluruh teks PDF, hasil OCR Windows/Android, dan EPUB dari $totalDocuments dokumen lokal."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (totalDocuments == 0) {
+                    if (totalDocuments == 0 && !searchingMultiDb) {
                         Button(onClick = onImportPdf) {
                             Text("Impor PDF/EPUB Sekarang")
                         }
@@ -1087,7 +1345,11 @@ private fun SearchSectionContent(
         } else if (searchResults.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Tidak ditemukan hasil untuk \"$searchQuery\".",
+                    text = if (searchingMultiDb) {
+                        "Tidak ditemukan hasil untuk \"$searchQuery\" di $databaseCount database."
+                    } else {
+                        "Tidak ditemukan hasil untuk \"$searchQuery\"."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(16.dp),
                 )
@@ -1099,16 +1361,13 @@ private fun SearchSectionContent(
             ) {
                 items(
                     searchResults,
-                    key = { "${it.documentId}-${it.pageNumber}-${it.sectionIdentifier}-${it.matchType}" },
+                    key = { "${it.databaseId}-${it.documentId}-${it.pageNumber}-${it.sectionIdentifier}-${it.matchType}" },
                 ) { item ->
                     SearchResultCard(
                         item = item,
-                        onOpenInternal = {
-                            onOpenInternal(item.documentId, item.pageNumber ?: 1, item.sectionIdentifier)
-                        },
-                        onOpenExternalPdf = {
-                            onOpenExternalPdf(item.documentId, item.relativePath, item.pageNumber ?: 1)
-                        },
+                        showDatabaseBadge = hasMultipleDatabases,
+                        onOpenInternal = { onOpenInternalResult(item) },
+                        onOpenExternalPdf = { onOpenExternalResult(item) },
                     )
                 }
             }
@@ -1328,16 +1587,19 @@ private fun ImportBackupSectionContent(
     isInspecting: Boolean,
     inspectionProgressText: String? = null,
     isImporting: Boolean,
+    importProgressFraction: Float? = null,
+    importProgressText: String? = null,
     importReport: UolBackupImportReport?,
     relinkReport: SafRelinkReport?,
     onPickBackupFile: () -> Unit,
     onPickSafFolder: () -> Unit,
-    onExecuteImport: (UolImportMode) -> Unit,
+    onExecuteImport: (UolImportMode, String?) -> Unit,
     onRelinkFolder: () -> Unit,
     onGoToDocuments: () -> Unit,
     onGoToSearch: () -> Unit,
 ) {
     var selectedMode by remember { mutableStateOf(UolImportMode.MERGE) }
+    var newDatabaseName by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -1455,21 +1717,46 @@ private fun ImportBackupSectionContent(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = selectedMode == UolImportMode.MERGE,
-                                onClick = { selectedMode = UolImportMode.MERGE },
-                                label = { Text("Gabungkan Koleksi") },
-                            )
-                            FilterChip(
-                                selected = selectedMode == UolImportMode.NEW_LIBRARY,
-                                onClick = { selectedMode = UolImportMode.NEW_LIBRARY },
-                                label = { Text("Buat Perpustakaan Baru") },
-                            )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == UolImportMode.MERGE,
+                                    onClick = { selectedMode = UolImportMode.MERGE },
+                                    label = { Text("Gabungkan Koleksi") },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == UolImportMode.NEW_DATABASE,
+                                    onClick = { selectedMode = UolImportMode.NEW_DATABASE },
+                                    label = { Text("Buat DB Baru (Terpisah)") },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == UolImportMode.NEW_LIBRARY,
+                                    onClick = { selectedMode = UolImportMode.NEW_LIBRARY },
+                                    label = { Text("Timpa Database Aktif") },
+                                )
+                            }
                         }
-                        if (selectedMode == UolImportMode.NEW_LIBRARY) {
+                        if (selectedMode == UolImportMode.NEW_DATABASE) {
                             Text(
-                                text = "Database lama akan dibackup otomatis sebelum diganti dengan library.db dari Windows.",
+                                text = "Database lama tetap utuh tanpa diubah. Paket ini akan disimpan sebagai profil database baru yang terpisah.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = newDatabaseName,
+                                onValueChange = { newDatabaseName = it },
+                                label = { Text("Nama Database Baru (opsional)") },
+                                placeholder = { Text(inspection.libraryName) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (selectedMode == UolImportMode.NEW_LIBRARY) {
+                            Text(
+                                text = "Database aktif saat ini akan dibackup otomatis sebelum diganti dengan library.db dari Windows.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1486,14 +1773,33 @@ private fun ImportBackupSectionContent(
                         } else {
                             Button(
                                 enabled = !isImporting,
-                                onClick = { onExecuteImport(selectedMode) },
+                                onClick = {
+                                    val dbLabel = newDatabaseName.trim().ifBlank { null }
+                                    onExecuteImport(selectedMode, if (selectedMode == UolImportMode.NEW_DATABASE) dbLabel else null)
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(if (isImporting) "Sedang Mengimpor & Menautkan..." else "4. Jalankan Impor Terverifikasi")
                             }
                         }
                         if (isImporting) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            val pct = ((importProgressFraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                            if (importProgressFraction != null) {
+                                LinearProgressIndicator(
+                                    progress = { importProgressFraction.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                            Text(
+                                text = if (importProgressFraction != null) {
+                                    "$pct% · ${importProgressText ?: "Mengimpor database dan menautkan berkas..."}"
+                                } else {
+                                    importProgressText ?: "Mengimpor database dan menautkan berkas..."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                 }
@@ -1545,6 +1851,15 @@ private fun ImportBackupSectionContent(
 
 @Composable
 private fun SettingsSectionContent(
+    databaseProfiles: List<AndroidDatabaseProfile>,
+    activeDatabaseProfile: AndroidDatabaseProfile?,
+    isBusy: Boolean,
+    onSwitchDatabaseProfile: (String) -> Unit,
+    onCreateEmptyDatabaseProfile: (String?) -> Unit,
+    onScanSafToNewDatabase: (String?) -> Unit,
+    onScanSafToActiveDatabase: () -> Unit,
+    onRenameDatabaseProfile: (String, String) -> Unit,
+    onDeleteDatabaseProfile: (String) -> Unit,
     ocrCapabilities: AndroidOcrCapabilities,
     ocrLanguage: String,
     onOcrLanguageChange: (String) -> Unit,
@@ -1556,12 +1871,195 @@ private fun SettingsSectionContent(
     onPickSafFolder: () -> Unit,
     onRelinkFolder: () -> Unit,
 ) {
+    var newDbInputName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<AndroidDatabaseProfile?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<AndroidDatabaseProfile?>(null) }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Ubah Nama Database") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("Nama Database") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val next = renameDraft.trim()
+                        if (next.isNotBlank()) {
+                            onRenameDatabaseProfile(target.id, next)
+                        }
+                        renameTarget = null
+                    },
+                ) {
+                    Text("Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Batal")
+                }
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Hapus Database?") },
+            text = {
+                Text(
+                    "Database '${target.name}' (${target.dbFileName}) akan dihapus dari aplikasi. File PDF/EPUB asli di penyimpanan HP tidak akan terhapus.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDatabaseProfile(target.id)
+                        deleteTarget = null
+                    },
+                ) {
+                    Text("Hapus", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Batal")
+                }
+            },
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Kelola Multi-Database Terpisah",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Buat database terpisah untuk tiap folder koleksi agar saat memindai folder baru tidak perlu memeriksa ulang database yang sudah ada.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = newDbInputName,
+                    onValueChange = { newDbInputName = it },
+                    label = { Text("Nama Database Baru (opsional)") },
+                    placeholder = { Text("Contoh: Buku Hukum 2026") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        enabled = !isBusy,
+                        onClick = {
+                            val desired = newDbInputName.trim().ifBlank { null }
+                            newDbInputName = ""
+                            onScanSafToNewDatabase(desired)
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Scan Folder -> DB Baru")
+                    }
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        onClick = {
+                            val desired = newDbInputName.trim().ifBlank { null }
+                            newDbInputName = ""
+                            onCreateEmptyDatabaseProfile(desired)
+                        },
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("DB Kosong")
+                    }
+                }
+                HorizontalDivider()
+                databaseProfiles.forEach { profile ->
+                    val isActive = profile.id == activeDatabaseProfile?.id
+                    Surface(
+                        tonalElevation = if (isActive) 3.dp else 1.dp,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isActive) "${profile.name} (Aktif)" else profile.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "${profile.dbFileName} · ${formatBytesCompact(profile.sizeBytes)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row {
+                                    IconButton(
+                                        enabled = !isBusy,
+                                        onClick = {
+                                            renameDraft = profile.name
+                                            renameTarget = profile
+                                        },
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Ubah Nama Database")
+                                    }
+                                    if (!profile.isDefault) {
+                                        IconButton(
+                                            enabled = !isBusy,
+                                            onClick = { deleteTarget = profile },
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Hapus Database")
+                                        }
+                                    }
+                                }
+                            }
+                            if (!isActive) {
+                                OutlinedButton(
+                                    enabled = !isBusy,
+                                    onClick = { onSwitchDatabaseProfile(profile.id) },
+                                ) {
+                                    Text("Aktifkan Database Ini")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -1618,8 +2116,11 @@ private fun SettingsSectionContent(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onPickSafFolder) { Text("Pilih Folder SAF") }
-                    OutlinedButton(onClick = onRelinkFolder) { Text("Relink Dokumen") }
+                    OutlinedButton(enabled = !isBusy, onClick = onPickSafFolder) { Text("Pilih Folder SAF") }
+                    OutlinedButton(enabled = !isBusy, onClick = onRelinkFolder) { Text("Relink Dokumen") }
+                }
+                OutlinedButton(enabled = !isBusy, onClick = onScanSafToActiveDatabase) {
+                    Text("Scan PDF/EPUB Folder SAF ke Database Aktif")
                 }
             }
         }
@@ -1671,6 +2172,16 @@ private fun SettingsSectionContent(
             }
         }
     }
+}
+
+private fun formatBytesCompact(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return "${kb.toInt().coerceAtLeast(1)} KB"
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(java.util.Locale.US, "%.2f GB", gb)
 }
 
 /**
@@ -1740,6 +2251,7 @@ private fun FocusClearingSearchBar(
 @Composable
 private fun SearchResultCard(
     item: AndroidSearchResult,
+    showDatabaseBadge: Boolean = false,
     onOpenInternal: () -> Unit,
     onOpenExternalPdf: () -> Unit,
 ) {
@@ -1749,6 +2261,9 @@ private fun SearchResultCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val locText = buildString {
+                if (showDatabaseBadge) {
+                    append("${item.databaseName} · ")
+                }
                 append("${item.format} · ${item.matchType}")
                 item.pageNumber?.let { append(" · Halaman $it") }
                 item.chapterTitle?.let { append(" · $it") }

@@ -1,5 +1,6 @@
 import {
   BookmarkItem,
+  DatabaseProfileListPayload,
   DesktopRuntimeInfo,
   DocumentErrorItem,
   EpubChapterPayload,
@@ -35,19 +36,25 @@ import {
   ValidationReport,
 } from '../types/library';
 import {
+  createAndSwitchDesktopDatabase,
+  deleteDesktopDatabaseProfile,
   ExternalReaderFileDescriptor,
   getDesktopRuntimeInfo,
   invokeDesktopBackend,
   isElectronDesktop,
+  listDesktopDatabaseProfiles,
   openDesktopPdfAtPage,
   openDesktopReaderFileDialog,
   openDesktopWithDefaultReader,
   openDesktopWithSystemPicker,
+  renameDesktopDatabaseProfile,
   revealDesktopInFolder,
+  searchDesktopMultiDatabase,
   selectDesktopDocumentFile,
   selectDesktopExportZipPath,
   selectDesktopFolder,
   selectDesktopImportZipFile,
+  switchDesktopDatabaseProfile,
 } from './desktopBridge';
 
 interface RawRpcEnvelope<T> {
@@ -156,10 +163,13 @@ interface RawBackendSearchResponse {
   ocr_match_count?: number;
   metadata_match_count?: number;
   has_metadata_fallback?: boolean;
+  searched_database_count?: number;
   query_normalized?: string;
   terms?: string[];
   items: Array<{
     document_id: number;
+    database_id?: string;
+    database_name?: string;
     title: string;
     file_name?: string;
     author: string;
@@ -353,6 +363,50 @@ export const libraryBackendService = {
   getRuntimeInfo: async (): Promise<DesktopRuntimeInfo | null> => {
     if (!isElectronDesktop()) return null;
     return getDesktopRuntimeInfo();
+  },
+
+  listDatabaseProfiles: async (): Promise<DatabaseProfileListPayload | null> => {
+    if (!isElectronDesktop()) return null;
+    return listDesktopDatabaseProfiles();
+  },
+
+  createAndSwitchDatabase: async (name?: string): Promise<DatabaseProfileListPayload> => {
+    if (!isElectronDesktop()) {
+      throw new Error('Multi-database SQLite hanya tersedia pada aplikasi desktop Electron.');
+    }
+    const res = await createAndSwitchDesktopDatabase(name);
+    if (!res) throw new Error('Bridge multi-database desktop tidak tersedia.');
+    return res;
+  },
+
+  switchDatabaseProfile: async (profileId: string): Promise<DatabaseProfileListPayload> => {
+    if (!isElectronDesktop()) {
+      throw new Error('Multi-database SQLite hanya tersedia pada aplikasi desktop Electron.');
+    }
+    const res = await switchDesktopDatabaseProfile(profileId);
+    if (!res) throw new Error('Bridge multi-database desktop tidak tersedia.');
+    return res;
+  },
+
+  renameDatabaseProfile: async (
+    profileId: string,
+    name: string,
+  ): Promise<DatabaseProfileListPayload> => {
+    if (!isElectronDesktop()) {
+      throw new Error('Multi-database SQLite hanya tersedia pada aplikasi desktop Electron.');
+    }
+    const res = await renameDesktopDatabaseProfile(profileId, name);
+    if (!res) throw new Error('Bridge multi-database desktop tidak tersedia.');
+    return res;
+  },
+
+  deleteDatabaseProfile: async (profileId: string): Promise<DatabaseProfileListPayload> => {
+    if (!isElectronDesktop()) {
+      throw new Error('Multi-database SQLite hanya tersedia pada aplikasi desktop Electron.');
+    }
+    const res = await deleteDesktopDatabaseProfile(profileId);
+    if (!res) throw new Error('Bridge multi-database desktop tidak tersedia.');
+    return res;
   },
 
   selectFolder: async (title?: string): Promise<string | null> => {
@@ -1603,7 +1657,7 @@ export const libraryBackendService = {
     limit = 20,
     offset = 0,
   ): Promise<SearchResponsePayload> => {
-    const raw = await callBackend<RawBackendSearchResponse>('search', {
+    const queryParams = {
       query: filters.query,
       format: filters.format === 'ALL' ? null : filters.format,
       status: filters.status === 'ALL' ? null : filters.status,
@@ -1614,7 +1668,29 @@ export const libraryBackendService = {
       sort_by: filters.sortBy,
       limit,
       offset,
-    });
+    };
+
+    let raw: RawBackendSearchResponse;
+    if (filters.searchAllDatabases) {
+      if (!isElectronDesktop()) {
+        throw new Error(
+          'Pencarian multi-database lokal memerlukan aplikasi desktop Electron.',
+        );
+      }
+      const multiEnvelope =
+        await searchDesktopMultiDatabase<RawRpcEnvelope<RawBackendSearchResponse>>(queryParams);
+      if (multiEnvelope) {
+        if (!multiEnvelope.ok) {
+          throw new Error(multiEnvelope.error || 'Pencarian multi-database gagal.');
+        }
+        raw = multiEnvelope.data as RawBackendSearchResponse;
+      } else {
+        raw = await callBackend<RawBackendSearchResponse>('search_multi_db', queryParams);
+      }
+    } else {
+      raw = await callBackend<RawBackendSearchResponse>('search', queryParams);
+    }
+
     return {
       status: raw.status ?? (raw.total > 0 ? 'ok' : 'no_results'),
       dbReady: raw.db_ready ?? true,
@@ -1629,11 +1705,14 @@ export const libraryBackendService = {
       ocrMatchCount: raw.ocr_match_count ?? 0,
       metadataMatchCount: raw.metadata_match_count ?? 0,
       hasMetadataFallback: Boolean(raw.has_metadata_fallback),
+      searchedDatabaseCount: raw.searched_database_count ?? 1,
       queryNormalized: raw.query_normalized ?? filters.query.trim(),
       terms: raw.terms ?? [],
       items: raw.items.map((item, idx) => ({
-        id: `${item.document_id}-${item.page_number ?? item.chapter_id ?? 'meta'}-${offset + idx}`,
+        id: `${item.database_id ?? 'active'}-${item.document_id}-${item.page_number ?? item.chapter_id ?? 'meta'}-${offset + idx}`,
         documentId: String(item.document_id),
+        databaseId: item.database_id,
+        databaseName: item.database_name,
         title: item.title,
         fileName: item.file_name ?? (item.relative_path.split('/').pop() || item.relative_path),
         author: item.author || 'Tidak Diketahui',
