@@ -545,7 +545,7 @@ export interface DesktopRuntimeInfo {
   activeProfileName?: string;
 }
 
-export type ExportFormat = 'folder' | 'zip' | 'uolbackup';
+export type ExportFormat = 'folder' | 'zip' | 'uolbackup' | 'sqlite_db';
 export type ExportScope = 'full' | 'db_ocr_index' | 'db_only';
 
 export interface ExportProgressSnapshot {

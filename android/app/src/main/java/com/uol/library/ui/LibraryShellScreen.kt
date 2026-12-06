@@ -94,6 +94,7 @@ import com.uol.library.data.AndroidFolderItem
 import com.uol.library.data.AndroidNoteItem
 import com.uol.library.data.AndroidReadingHistoryItem
 import com.uol.library.data.AndroidSearchResult
+import com.uol.library.data.DirectDbInspection
 import com.uol.library.data.SafRelinkReport
 import com.uol.library.data.UolBackupImportReport
 import com.uol.library.data.UolBackupInspection
@@ -152,6 +153,7 @@ fun LibraryShellScreen(
     onRenameDatabaseProfile: (String, String) -> Unit = { _, _ -> },
     onDeleteDatabaseProfile: (String) -> Unit = {},
     safTreeUriString: String?,
+    directDbInspection: DirectDbInspection? = null,
     backupInspection: UolBackupInspection?,
     isInspectingBackup: Boolean,
     inspectionProgressText: String? = null,
@@ -160,9 +162,11 @@ fun LibraryShellScreen(
     importProgressText: String? = null,
     importReport: UolBackupImportReport?,
     relinkReport: SafRelinkReport?,
+    onPickDirectDbFile: () -> Unit = {},
+    onExecuteDirectDbImport: (UolImportMode, String?, Boolean) -> Unit = { _, _, _ -> },
     onPickBackupFile: () -> Unit,
     onPickSafTreeFolder: () -> Unit,
-    onExecuteBackupImport: (UolImportMode, String?) -> Unit,
+    onExecuteBackupImport: (UolImportMode, String?, Boolean) -> Unit,
     onRelinkFolder: () -> Unit,
     statusMessage: String?,
     onDismissStatusMessage: () -> Unit,
@@ -463,6 +467,7 @@ fun LibraryShellScreen(
                             AndroidNavSection.IMPORT_BACKUP -> {
                                 ImportBackupSectionContent(
                                     safTreeUriString = safTreeUriString,
+                                    directDbInspection = directDbInspection,
                                     inspection = backupInspection,
                                     isInspecting = isInspectingBackup,
                                     inspectionProgressText = inspectionProgressText,
@@ -471,6 +476,8 @@ fun LibraryShellScreen(
                                     importProgressText = importProgressText,
                                     importReport = importReport,
                                     relinkReport = relinkReport,
+                                    onPickDirectDbFile = onPickDirectDbFile,
+                                    onExecuteDirectDbImport = onExecuteDirectDbImport,
                                     onPickBackupFile = onPickBackupFile,
                                     onPickSafFolder = onPickSafTreeFolder,
                                     onExecuteImport = onExecuteBackupImport,
@@ -489,6 +496,7 @@ fun LibraryShellScreen(
                                     onCreateEmptyDatabaseProfile = onCreateEmptyDatabaseProfile,
                                     onScanSafToNewDatabase = onScanSafToNewDatabase,
                                     onScanSafToActiveDatabase = onScanSafToActiveDatabase,
+                                    onPickDirectDbFile = onPickDirectDbFile,
                                     onRenameDatabaseProfile = onRenameDatabaseProfile,
                                     onDeleteDatabaseProfile = onDeleteDatabaseProfile,
                                     ocrCapabilities = ocrCapabilities,
@@ -1583,6 +1591,7 @@ private fun HistorySectionContent(
 @Composable
 private fun ImportBackupSectionContent(
     safTreeUriString: String?,
+    directDbInspection: DirectDbInspection? = null,
     inspection: UolBackupInspection?,
     isInspecting: Boolean,
     inspectionProgressText: String? = null,
@@ -1591,15 +1600,22 @@ private fun ImportBackupSectionContent(
     importProgressText: String? = null,
     importReport: UolBackupImportReport?,
     relinkReport: SafRelinkReport?,
+    onPickDirectDbFile: () -> Unit,
+    onExecuteDirectDbImport: (UolImportMode, String?, Boolean) -> Unit,
     onPickBackupFile: () -> Unit,
     onPickSafFolder: () -> Unit,
-    onExecuteImport: (UolImportMode, String?) -> Unit,
+    onExecuteImport: (UolImportMode, String?, Boolean) -> Unit,
     onRelinkFolder: () -> Unit,
     onGoToDocuments: () -> Unit,
     onGoToSearch: () -> Unit,
 ) {
-    var selectedMode by remember { mutableStateOf(UolImportMode.MERGE) }
+    var directDbMode by remember { mutableStateOf(UolImportMode.NEW_DATABASE) }
+    var directDbName by remember { mutableStateOf("") }
+    var directDbRunRelink by remember { mutableStateOf(false) }
+
+    var selectedMode by remember { mutableStateOf(UolImportMode.NEW_DATABASE) }
     var newDatabaseName by remember { mutableStateOf("") }
+    var runRelinkAfterImport by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1607,26 +1623,174 @@ private fun ImportBackupSectionContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Fastest Instant Direct .db Loader Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Muat File Database (.db) Langsung — Instan (Detik)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Pilih langsung file .db hasil ekspor 'DB Langsung (.db)' dari Windows. Tanpa ekstrak ZIP, tanpa verifikasi ulang ribuan berkas, dan langsung bisa dicari dalam hitungan detik.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Button(
+                    enabled = !isInspecting && !isImporting,
+                    onClick = onPickDirectDbFile,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Storage, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pilih File Database (.db) — Muat Instan")
+                }
+
+                if (directDbInspection != null) {
+                    HorizontalDivider()
+                    if (!directDbInspection.valid) {
+                        Text(
+                            text = directDbInspection.errorMessage ?: "File database tidak valid.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        Text(
+                            text = "Berkas siap dimuat: ${directDbInspection.sourceFileName} (${formatBytesCompact(directDbInspection.fileSizeBytes)})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = directDbMode == UolImportMode.NEW_DATABASE,
+                                    onClick = { directDbMode = UolImportMode.NEW_DATABASE },
+                                    label = { Text("Buat DB Baru (Instan)") },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = directDbMode == UolImportMode.NEW_LIBRARY,
+                                    onClick = { directDbMode = UolImportMode.NEW_LIBRARY },
+                                    label = { Text("Timpa DB Aktif") },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = directDbMode == UolImportMode.MERGE,
+                                    onClick = { directDbMode = UolImportMode.MERGE },
+                                    label = { Text("Gabungkan") },
+                                )
+                            }
+                        }
+                        if (directDbMode == UolImportMode.NEW_DATABASE) {
+                            OutlinedTextField(
+                                value = directDbName,
+                                onValueChange = { directDbName = it },
+                                label = { Text("Nama Database Baru (opsional)") },
+                                placeholder = { Text(directDbInspection.sourceFileName.substringBeforeLast('.')) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (!safTreeUriString.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Tautkan folder SAF sekaligus (mode cepat)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Jika nonaktif, file PDF/EPUB akan ditautkan otomatis saat dibuka nanti.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = directDbRunRelink,
+                                    onCheckedChange = { directDbRunRelink = it },
+                                    enabled = !isImporting,
+                                )
+                            }
+                        }
+                        Button(
+                            enabled = !isImporting,
+                            onClick = {
+                                val dbLabel = directDbName.trim().ifBlank { null }
+                                onExecuteDirectDbImport(
+                                    directDbMode,
+                                    if (directDbMode == UolImportMode.NEW_DATABASE) dbLabel else null,
+                                    directDbRunRelink,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (isImporting) "Sedang Memasang Database..." else "Muat Database (.db) Sekarang — Instan")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isImporting) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val pct = ((importProgressFraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                    if (importProgressFraction != null) {
+                        LinearProgressIndicator(
+                            progress = { importProgressFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Text(
+                        text = if (importProgressFraction != null) {
+                            "$pct% · ${importProgressText ?: "Memproses database..."}"
+                        } else {
+                            importProgressText ?: "Memproses database..."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Impor Perpustakaan dari Windows (.uolbackup)",
+                    text = "Atau Impor Paket Lengkap (.uolbackup / .zip)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Pindahkan database library.db, struktur folder, teks PDF/EPUB, hasil OCR, indeks FTS5, bookmark, catatan, dan riwayat membaca dari Windows ke Android tanpa perlu mengindeks atau OCR ulang.",
+                    text = "Gunakan opsi ini jika Anda mengekspor arsip .uolbackup atau .zip dari Windows.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    OutlinedButton(
                         enabled = !isInspecting && !isImporting,
                         onClick = onPickBackupFile,
                     ) {
-                        Text("1. Pilih Paket .uolbackup / .zip")
+                        Text("Pilih Paket .uolbackup / .zip")
                     }
                     OutlinedButton(
                         enabled = !isInspecting && !isImporting,
@@ -1657,7 +1821,7 @@ private fun ImportBackupSectionContent(
                 )
                 Text(
                     text = if (safTreeUriString.isNullOrBlank()) {
-                        "Belum dipilih. Pilih folder di HP/SD Card tempat menyimpan PDF & EPUB sebelum memulai impor."
+                        "Belum dipilih. Pilih folder di HP/SD Card tempat menyimpan PDF & EPUB agar dokumen dapat dibuka langsung tanpa menunggu scan penuh."
                     } else {
                         "Terpilih: $safTreeUriString"
                     },
@@ -1693,7 +1857,7 @@ private fun ImportBackupSectionContent(
                         )
                     } else {
                         Text(
-                            text = "2. Ringkasan Isi Paket: ${inspection.sourceFileName}",
+                            text = "Ringkasan Isi Paket: ${inspection.sourceFileName}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1713,23 +1877,16 @@ private fun ImportBackupSectionContent(
 
                         HorizontalDivider()
                         Text(
-                            text = "3. Mode Impor",
+                            text = "Mode Impor",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             item {
                                 FilterChip(
-                                    selected = selectedMode == UolImportMode.MERGE,
-                                    onClick = { selectedMode = UolImportMode.MERGE },
-                                    label = { Text("Gabungkan Koleksi") },
-                                )
-                            }
-                            item {
-                                FilterChip(
                                     selected = selectedMode == UolImportMode.NEW_DATABASE,
                                     onClick = { selectedMode = UolImportMode.NEW_DATABASE },
-                                    label = { Text("Buat DB Baru (Terpisah)") },
+                                    label = { Text("Buat DB Baru (Cepat)") },
                                 )
                             }
                             item {
@@ -1739,10 +1896,17 @@ private fun ImportBackupSectionContent(
                                     label = { Text("Timpa Database Aktif") },
                                 )
                             }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == UolImportMode.MERGE,
+                                    onClick = { selectedMode = UolImportMode.MERGE },
+                                    label = { Text("Gabungkan Koleksi") },
+                                )
+                            }
                         }
                         if (selectedMode == UolImportMode.NEW_DATABASE) {
                             Text(
-                                text = "Database lama tetap utuh tanpa diubah. Paket ini akan disimpan sebagai profil database baru yang terpisah.",
+                                text = "Database lama tetap utuh tanpa diubah. Paket ini dipasang langsung sebagai profil database baru secara cepat.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1760,46 +1924,46 @@ private fun ImportBackupSectionContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        } else {
+                            Text(
+                                text = "Catatan: Mode Gabungkan memproses ulang baris per dokumen/halaman sehingga jauh lebih lambat pada koleksi besar dibanding Buat DB Baru.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
 
-                        if (safTreeUriString.isNullOrBlank()) {
-                            Button(
-                                enabled = !isImporting,
-                                onClick = onPickSafFolder,
+                        if (!safTreeUriString.isNullOrBlank()) {
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Pilih Folder Utama Android (Wajib Sebelum Impor)")
-                            }
-                        } else {
-                            Button(
-                                enabled = !isImporting,
-                                onClick = {
-                                    val dbLabel = newDatabaseName.trim().ifBlank { null }
-                                    onExecuteImport(selectedMode, if (selectedMode == UolImportMode.NEW_DATABASE) dbLabel else null)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(if (isImporting) "Sedang Mengimpor & Menautkan..." else "4. Jalankan Impor Terverifikasi")
+                                Text(
+                                    text = "Tautkan semua file SAF setelah impor",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(
+                                    checked = runRelinkAfterImport || inspection.includesFiles,
+                                    onCheckedChange = { runRelinkAfterImport = it },
+                                    enabled = !isImporting && !inspection.includesFiles,
+                                )
                             }
                         }
-                        if (isImporting) {
-                            val pct = ((importProgressFraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
-                            if (importProgressFraction != null) {
-                                LinearProgressIndicator(
-                                    progress = { importProgressFraction.coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth(),
+
+                        Button(
+                            enabled = !isImporting,
+                            onClick = {
+                                val dbLabel = newDatabaseName.trim().ifBlank { null }
+                                onExecuteImport(
+                                    selectedMode,
+                                    if (selectedMode == UolImportMode.NEW_DATABASE) dbLabel else null,
+                                    runRelinkAfterImport,
                                 )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                            Text(
-                                text = if (importProgressFraction != null) {
-                                    "$pct% · ${importProgressText ?: "Mengimpor database dan menautkan berkas..."}"
-                                } else {
-                                    importProgressText ?: "Mengimpor database dan menautkan berkas..."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (isImporting) "Sedang Mengimpor..." else "Jalankan Impor Paket")
                         }
                     }
                 }
@@ -1858,6 +2022,7 @@ private fun SettingsSectionContent(
     onCreateEmptyDatabaseProfile: (String?) -> Unit,
     onScanSafToNewDatabase: (String?) -> Unit,
     onScanSafToActiveDatabase: () -> Unit,
+    onPickDirectDbFile: () -> Unit,
     onRenameDatabaseProfile: (String, String) -> Unit,
     onDeleteDatabaseProfile: (String) -> Unit,
     ocrCapabilities: AndroidOcrCapabilities,
@@ -1995,6 +2160,15 @@ private fun SettingsSectionContent(
                         Spacer(Modifier.width(4.dp))
                         Text("DB Kosong")
                     }
+                }
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = onPickDirectDbFile,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Storage, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Muat File .db dari Windows secara Instan")
                 }
                 HorizontalDivider()
                 databaseProfiles.forEach { profile ->

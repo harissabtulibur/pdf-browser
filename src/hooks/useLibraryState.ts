@@ -1886,7 +1886,7 @@ export function useLibraryState() {
 
   const selectExportDestination = async (format: ExportFormat): Promise<string | null> => {
     if (!isDesktopMode) return null;
-    if (format === 'zip' || format === 'uolbackup') {
+    if (format === 'zip' || format === 'uolbackup' || format === 'sqlite_db') {
       return libraryBackendService.selectExportZipPath(format);
     }
     return libraryBackendService.selectFolder('Pilih Folder Tujuan Ekspor Perpustakaan');
@@ -1901,7 +1901,9 @@ export function useLibraryState() {
     return libraryBackendService.startExportAsync({
       exportFormat: options.exportFormat,
       exportScope: options.exportScope ?? 'full',
-      ...(options.exportFormat === 'zip' || options.exportFormat === 'uolbackup'
+      ...(options.exportFormat === 'zip' ||
+      options.exportFormat === 'uolbackup' ||
+      options.exportFormat === 'sqlite_db'
         ? { zipFilePath: options.destinationPath }
         : { exportTargetDir: options.destinationPath }),
       folderPrefix: options.folderPrefix || undefined,

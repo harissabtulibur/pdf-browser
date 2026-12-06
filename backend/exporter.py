@@ -219,6 +219,15 @@ def _prepare_portable_snapshot_db(
         if cancel_check and cancel_check():
             raise ExportCancelledError("Proses ekspor dibatalkan.")
 
+        rel_fixed = conn.execute(
+            "UPDATE documents SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0"
+        ).rowcount
+        folder_fixed = conn.execute(
+            "UPDATE folders SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0"
+        ).rowcount
+        if rel_fixed or folder_fixed:
+            did_prune = True
+
         # Rebuild FTS5 indexes only if modified or out-of-sync (avoids minutes of redundant rebuild on huge DBs)
         if step_callback:
             step_callback("Memverifikasi indeks pencarian FTS5...")
@@ -499,17 +508,21 @@ def export_library_package(
     - export_format="folder": creates <export_target_dir>/UniversalOfflineLibrary_Export/
     - export_format="zip": creates <zip_file_path> or <export_target_dir>/UniversalOfflineLibrary_Export.zip
     - export_format="uolbackup": creates <zip_file_path> or <export_target_dir>/UniversalOfflineLibrary_Backup.uolbackup
+    - export_format="sqlite_db": creates a ready-to-mount WAL-free SQLite file <zip_file_path> or <export_target_dir>/UniversalOfflineLibrary_Android.db
     - export_scope="full" | "db_ocr_index" | "db_only"
     """
     fmt = export_format.lower().strip()
-    if fmt not in ("folder", "zip", "uolbackup"):
+    if fmt not in ("folder", "zip", "uolbackup", "sqlite_db"):
         raise ValueError(f"Format ekspor tidak didukung: {export_format}")
 
     scope = export_scope.lower().strip()
     if scope not in VALID_EXPORT_SCOPES:
         raise ValueError(f"Cakupan ekspor tidak didukung: {export_scope}")
 
-    includes_files = scope == "full"
+    if fmt == "sqlite_db" and scope == "full":
+        scope = "db_ocr_index"
+
+    includes_files = scope == "full" and fmt != "sqlite_db"
     src_root_str = str(source_documents_root or "").strip()
     if not src_root_str:
         src_root_str = db.get_setting("active_library_root", "")
@@ -525,7 +538,7 @@ def export_library_package(
     started = time.monotonic()
     rows = _select_export_rows(db, norm_prefix, include_missing=not includes_files)
 
-    # Pre-scan source files (when includes_files=True) or use DB rows directly (db_only / db_ocr_index)
+    # Pre-scan source files (when includes_files=True) or use DB rows directly (db_only / db_ocr_index / sqlite_db)
     valid_sources: list[tuple[dict[str, Any], Path | None, str, int]] = []
     missing_sources: list[str] = []
     total_bytes = 0
@@ -584,6 +597,63 @@ def export_library_package(
         emit(force=True)
 
     emit(force=True)
+
+    # Direct ready-to-mount SQLite .db export path (zero ZIP compression for instant Android open)
+    if fmt == "sqlite_db":
+        if zip_file_path is not None:
+            final_db_path = Path(zip_file_path)
+            target_parent = final_db_path.parent
+        else:
+            target_parent = Path(export_target_dir)
+            final_db_path = target_parent / "UniversalOfflineLibrary_Android.db"
+        target_parent.mkdir(parents=True, exist_ok=True)
+        temp_db_path = target_parent / f".{final_db_path.name}.{uuid.uuid4().hex}.tmp"
+        try:
+            if cancel_check and cancel_check():
+                raise ExportCancelledError("Proses ekspor dibatalkan sebelum dimulai.")
+
+            exported_ids = [int(r["id"]) for r, *_ in valid_sources]
+            _prepare_portable_snapshot_db(
+                db,
+                temp_db_path,
+                exported_ids,
+                norm_prefix,
+                export_scope=scope,
+                cancel_check=cancel_check,
+                step_callback=update_step,
+            )
+            if cancel_check and cancel_check():
+                raise ExportCancelledError("Proses ekspor dibatalkan saat finalisasi.")
+
+            db_size = temp_db_path.stat().st_size
+            prog.total_bytes = db_size
+            prog.bytes_written = db_size
+            prog.processed_files = len(valid_sources)
+            prog.phase = "finalizing"
+            prog.current_file = final_db_path.name
+            emit(force=True)
+
+            os.replace(temp_db_path, final_db_path)
+            prog.state = "completed"
+            prog.phase = "completed"
+            prog.current_file = ""
+            prog.progress_percent = 100
+            prog.export_path = str(final_db_path)
+            prog.elapsed_seconds = round(time.monotonic() - started, 2)
+            if progress_callback:
+                progress_callback(prog)
+            return final_db_path
+        except Exception as exc:
+            if temp_db_path.exists():
+                try:
+                    temp_db_path.unlink()
+                except OSError:
+                    pass
+            prog.state = "cancelled" if isinstance(exc, ExportCancelledError) else "error"
+            prog.error = str(exc)
+            if progress_callback:
+                progress_callback(prog)
+            raise
 
     # Archive export path (.zip or .uolbackup)
     if fmt in ("zip", "uolbackup"):

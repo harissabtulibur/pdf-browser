@@ -541,6 +541,50 @@ class Phase7UolBackupMigrationTests(unittest.TestCase):
             self.assertGreater(info["database_size_bytes"], 0)
             self.assertGreater(info["catalog_documents_bytes"], 0)
 
+    def test_10_export_direct_sqlite_db_for_instant_android_mount(self) -> None:
+        # Inject a Windows backslash relative_path to confirm exporter normalizes it to POSIX '/'
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE documents SET relative_path = 'Arsip\\Naskah_Scan.pdf' WHERE relative_path = 'Arsip/Naskah_Scan.pdf'"
+            )
+            conn.commit()
+
+        out_file = self.root / "DirectAndroid" / "UniversalOfflineLibrary_Android.db"
+        indexer = LibraryIndexer(self.db)
+        manager = LibraryManager(self.db)
+        resp = handle_command(
+            {
+                "action": "export_library",
+                "zip_file_path": str(out_file),
+                "export_format": "sqlite_db",
+                "export_scope": "db_ocr_index",
+                "requestId": 710,
+            },
+            self.db,
+            indexer,
+            manager,
+        )
+        self.assertTrue(resp["ok"], msg=resp)
+        exported_path = Path(resp["data"]["export_path"])
+        self.assertEqual(exported_path, out_file)
+        self.assertTrue(exported_path.is_file())
+        self.assertGreater(exported_path.stat().st_size, 4096)
+        self.assertFalse(Path(str(exported_path) + "-wal").exists())
+
+        with closing(sqlite3.connect(str(exported_path))) as conn:
+            conn.row_factory = sqlite3.Row
+            docs = conn.execute("SELECT relative_path FROM documents").fetchall()
+            self.assertEqual(len(docs), 3)
+            self.assertFalse(any("\\" in r["relative_path"] for r in docs))
+            active_root = conn.execute(
+                "SELECT value FROM settings WHERE key = 'active_library_root'"
+            ).fetchone()["value"]
+            self.assertEqual(active_root, "")
+            fts_hits = conn.execute(
+                "SELECT COUNT(*) AS c FROM content_chunks_fts WHERE content_chunks_fts MATCH 'proklamasi'"
+            ).fetchone()["c"]
+            self.assertGreaterEqual(fts_hits, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

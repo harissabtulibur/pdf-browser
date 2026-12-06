@@ -3,6 +3,9 @@ package com.uol.library.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -842,14 +845,78 @@ class OcrCheckpointRepository(
         )
     }
 
+    private fun resolveSafRelativePathOnDemand(
+        safTreeUri: Uri,
+        relativePath: String,
+    ): String? {
+        val cleaned = relativePath.replace("\\", "/").trim().trim('/')
+        if (cleaned.isBlank()) return null
+        val segments = cleaned.split('/').filter { it.isNotBlank() }
+        if (segments.isEmpty()) return null
+
+        val fastMatched = runCatching {
+            var currentDocId = DocumentsContract.getTreeDocumentId(safTreeUri)
+            for (i in segments.indices) {
+                val targetName = segments[i]
+                val expectDir = i < segments.lastIndex
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(safTreeUri, currentDocId)
+                var nextDocId: String? = null
+                context.contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { cur ->
+                    val idIdx = cur.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cur.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cur.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (cur.moveToNext()) {
+                        val name = cur.getString(nameIdx) ?: continue
+                        val mime = cur.getString(mimeIdx) ?: ""
+                        val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                        if (isDir == expectDir && name.equals(targetName, ignoreCase = true)) {
+                            nextDocId = cur.getString(idIdx)
+                            break
+                        }
+                    }
+                }
+                if (nextDocId.isNullOrBlank()) return@runCatching null
+                currentDocId = nextDocId
+            }
+            DocumentsContract.buildDocumentUriUsingTree(safTreeUri, currentDocId).toString()
+        }.getOrNull()
+        if (!fastMatched.isNullOrBlank()) return fastMatched
+
+        // DocumentFile fallback for providers without standard DocumentsContract tree children queries
+        var currentDir = DocumentFile.fromTreeUri(context, safTreeUri) ?: return null
+        for (i in 0 until segments.lastIndex) {
+            val seg = segments[i]
+            currentDir = currentDir.listFiles().firstOrNull { child ->
+                child.isDirectory && child.name?.equals(seg, ignoreCase = true) == true
+            } ?: return null
+        }
+        val leafName = segments.last()
+        return currentDir.listFiles().firstOrNull { child ->
+            child.isFile && child.name?.equals(leafName, ignoreCase = true) == true
+        }?.uri?.toString()
+    }
+
     fun resolveDocumentSourcePathOrUri(
         documentId: Long,
         fallbackResolver: (String) -> String,
     ): String? {
+        var relPath = ""
+        var fileHash = ""
+        var fileSize = 0L
         openReadableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT a.saf_doc_uri, a.local_cache_path, d.relative_path
+                SELECT a.saf_doc_uri, a.local_cache_path, d.relative_path, COALESCE(d.file_hash, ''), COALESCE(d.file_size, 0)
                 FROM documents d
                 LEFT JOIN android_document_files a ON a.document_id = d.id
                 WHERE d.id = ?
@@ -861,9 +928,47 @@ class OcrCheckpointRepository(
                     if (!safUri.isNullOrBlank()) return safUri
                     val localPath = cur.getString(1)
                     if (!localPath.isNullOrBlank() && File(localPath).exists()) return localPath
-                    val relPath = cur.getString(2)
-                    val candidate = fallbackResolver(relPath)
-                    if (File(candidate).exists()) return candidate
+                    relPath = cur.getString(2) ?: ""
+                    fileHash = cur.getString(3) ?: ""
+                    fileSize = cur.getLong(4)
+                    if (relPath.isNotBlank()) {
+                        val candidate = fallbackResolver(relPath)
+                        if (File(candidate).exists()) return candidate
+                    }
+                }
+            }
+        }
+
+        if (relPath.isNotBlank()) {
+            val safTreeStr = runCatching { getSetting("android_saf_tree_uri", "") }.getOrDefault("").trim()
+            if (safTreeStr.isNotBlank()) {
+                val safTreeUri = runCatching { Uri.parse(safTreeStr) }.getOrNull()
+                if (safTreeUri != null) {
+                    val resolvedSaf = resolveSafRelativePathOnDemand(safTreeUri, relPath)
+                    if (!resolvedSaf.isNullOrBlank()) {
+                        runCatching {
+                            openWritableDatabase().use { db ->
+                                db.beginTransaction()
+                                try {
+                                    upsertAndroidLinkTx(
+                                        db = db,
+                                        documentId = documentId,
+                                        localCachePath = null,
+                                        safTreeUri = safTreeStr,
+                                        safDocUri = resolvedSaf,
+                                        linkStatus = "LINKED",
+                                        fileHash = fileHash,
+                                        fileSize = fileSize,
+                                    )
+                                    db.execSQL("UPDATE documents SET is_missing = 0 WHERE id = ? AND COALESCE(is_missing, 0) != 0", arrayOf<Any>(documentId))
+                                    db.setTransactionSuccessful()
+                                } finally {
+                                    db.endTransaction()
+                                }
+                            }
+                        }
+                        return resolvedSaf
+                    }
                 }
             }
         }
@@ -1300,6 +1405,11 @@ class OcrCheckpointRepository(
         }
 
         openReadableDatabase().use { db ->
+            val safTreeConfigured = runCatching {
+                db.rawQuery("SELECT value FROM settings WHERE key = 'android_saf_tree_uri'", null).use { sCur ->
+                    if (sCur.moveToFirst()) (sCur.getString(0) ?: "").trim() else ""
+                }
+            }.getOrDefault("")
             db.rawQuery(
                 """
                 SELECT d.id, COALESCE(d.title, ''), COALESCE(d.author, 'Tidak Diketahui'), COALESCE(d.format, 'PDF'),
@@ -1336,12 +1446,14 @@ class OcrCheckpointRepository(
                         }
                         else -> null
                     }
-                    val missingFlag = cur.getInt(17) == 1 || resolved == null
+                    val dbMissing = cur.getInt(17) == 1
                     val rawLinkStatus = cur.getString(20) ?: "UNLINKED"
-                    val linkStatus = if (resolved != null) {
-                        if (rawLinkStatus == "UNLINKED") "LINKED" else rawLinkStatus
-                    } else {
-                        "MISSING"
+                    val lazySafReady = resolved == null && !dbMissing && safTreeConfigured.isNotBlank() && rawLinkStatus != "MISSING"
+                    val missingFlag = dbMissing || (resolved == null && !lazySafReady)
+                    val linkStatus = when {
+                        resolved != null -> if (rawLinkStatus == "UNLINKED") "LINKED" else rawLinkStatus
+                        lazySafReady -> "LAZY_SAF"
+                        else -> "MISSING"
                     }
                     list.add(
                         AndroidDocumentItem(

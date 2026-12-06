@@ -366,11 +366,11 @@ def handle_command(
         export_format = str(payload.get("export_format", "folder")).lower()
         export_scope = str(payload.get("export_scope", "full")).lower()
         folder_prefix = str(payload.get("folder_prefix", "") or "")
-        if export_scope == "full" and not src_root:
+        if export_scope == "full" and export_format != "sqlite_db" and not src_root:
             return err("Folder koleksi sumber belum ditentukan.")
         if export_format == "folder" and (not isinstance(target_dir, str) or not target_dir.strip()):
             return err("Parameter export_target_dir wajib diisi untuk format folder.")
-        if export_format in ("zip", "uolbackup") and not (
+        if export_format in ("zip", "uolbackup", "sqlite_db") and not (
             (isinstance(zip_path, str) and zip_path.strip())
             or (isinstance(target_dir, str) and target_dir.strip())
         ):
@@ -395,7 +395,7 @@ def handle_command(
         export_format = str(payload.get("export_format", "folder")).lower()
         export_scope = str(payload.get("export_scope", "full")).lower()
         folder_prefix = str(payload.get("folder_prefix", "") or "")
-        if export_scope == "full" and not src_root:
+        if export_scope == "full" and export_format != "sqlite_db" and not src_root:
             return err("Folder koleksi sumber belum ditentukan.")
         resolved_target_dir = (
             target_dir

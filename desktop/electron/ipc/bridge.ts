@@ -521,18 +521,26 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle('dialog:selectExportZipPath', async (_event, exportFormat?: unknown) => {
-    const isUolBackup = String(exportFormat ?? '').toLowerCase() === 'uolbackup';
+    const fmt = String(exportFormat ?? '').toLowerCase();
+    const isUolBackup = fmt === 'uolbackup';
+    const isSqliteDb = fmt === 'sqlite_db';
     const parent = getDialogParentWindow();
     const opts: Electron.SaveDialogOptions = {
-      title: isUolBackup
-        ? 'Simpan Paket Backup Perpustakaan (.uolbackup)'
-        : 'Simpan Paket Ekspor ZIP Perpustakaan',
-      defaultPath: isUolBackup
-        ? 'UniversalOfflineLibrary_Backup.uolbackup'
-        : 'UniversalOfflineLibrary_Export.zip',
-      filters: isUolBackup
-        ? [{ name: 'Paket Backup UOL (.uolbackup)', extensions: ['uolbackup'] }]
-        : [{ name: 'Arsip ZIP Perpustakaan', extensions: ['zip'] }],
+      title: isSqliteDb
+        ? 'Simpan File Database Langsung (.db) untuk Android'
+        : isUolBackup
+          ? 'Simpan Paket Backup Perpustakaan (.uolbackup)'
+          : 'Simpan Paket Ekspor ZIP Perpustakaan',
+      defaultPath: isSqliteDb
+        ? 'UniversalOfflineLibrary_Android.db'
+        : isUolBackup
+          ? 'UniversalOfflineLibrary_Backup.uolbackup'
+          : 'UniversalOfflineLibrary_Export.zip',
+      filters: isSqliteDb
+        ? [{ name: 'Database SQLite UOL (.db)', extensions: ['db'] }]
+        : isUolBackup
+          ? [{ name: 'Paket Backup UOL (.uolbackup)', extensions: ['uolbackup'] }]
+          : [{ name: 'Arsip ZIP Perpustakaan', extensions: ['zip'] }],
     };
     const result = parent
       ? await dialog.showSaveDialog(parent, opts)

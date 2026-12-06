@@ -255,26 +255,31 @@ export function ExportModal({
             <span>Isi Paket Ekspor</span>
           </label>
           <div className="grid grid-cols-1 gap-2">
-            {SCOPE_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                disabled={isRunning}
-                onClick={() => setExportScope(opt.id)}
-                className={`rounded-md border px-3.5 py-2.5 text-left transition-colors ${
-                  exportScope === opt.id
-                    ? 'border-slate-900 bg-slate-50 dark:border-slate-100 dark:bg-slate-800/70'
-                    : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:hover:bg-slate-900'
-                }`}
-              >
-                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  {opt.title}
-                </div>
-                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                  {opt.desc}
-                </p>
-              </button>
-            ))}
+            {SCOPE_OPTIONS.map((opt) => {
+              const disabledForDirectDb = exportFormat === 'sqlite_db' && opt.id === 'full';
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={isRunning || disabledForDirectDb}
+                  onClick={() => setExportScope(opt.id)}
+                  className={`rounded-md border px-3.5 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                    exportScope === opt.id
+                      ? 'border-slate-900 bg-slate-50 dark:border-slate-100 dark:bg-slate-800/70'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:hover:bg-slate-900'
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {opt.title}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    {disabledForDirectDb
+                      ? 'Tidak tersedia untuk format .db langsung (salin file PDF/EPUB secara terpisah ke folder Android untuk pemuatan instan).'
+                      : opt.desc}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -284,7 +289,26 @@ export function ExportModal({
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               Format Paket Ekspor
             </label>
-            <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => {
+                  setExportFormat('sqlite_db');
+                  if (exportScope === 'full') {
+                    setExportScope('db_ocr_index');
+                  }
+                  setDestinationPath('');
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-[11px] font-medium ${
+                  exportFormat === 'sqlite_db'
+                    ? 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                }`}
+              >
+                <Database className="h-3.5 w-3.5 shrink-0" />
+                <span>DB Langsung (.db)</span>
+              </button>
               <button
                 type="button"
                 disabled={isRunning}
@@ -390,48 +414,66 @@ export function ExportModal({
             )}
           </div>
           <div>
-            <div className="text-slate-500 dark:text-slate-400">Verifikasi Paket</div>
+            <div className="text-slate-500 dark:text-slate-400">Verifikasi / Kecepatan</div>
             <div className="mt-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-              Header + SHA-256
+              {exportFormat === 'sqlite_db' ? 'Siap Pakai Instan (.db)' : 'Header + SHA-256'}
             </div>
           </div>
         </div>
 
         {/* Package Structure Preview */}
         <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3.5 font-mono-data text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-          <div>
-            {exportFormat === 'uolbackup'
-              ? 'UniversalOfflineLibrary_Backup.uolbackup'
-              : exportFormat === 'zip'
-                ? 'UniversalOfflineLibrary_Export.zip'
-                : 'UniversalOfflineLibrary_Export/'}
-          </div>
-          <div>├── uolbackup_header.json (magic UOLBACKUP · format v2.0.0 · cakupan {exportScope})</div>
-          <div>
-            ├── library.db (
-            {exportScope === 'db_only'
-              ? 'SQLite + metadata, folder, bookmark, catatan, riwayat — tanpa teks/OCR'
-              : 'SQLite + FTS5 + hasil OCR halaman + bookmark, catatan, riwayat'}
-            )
-          </div>
-          <div>├── library_info.json (versi skema v6 · statistik OCR · kompatibilitas Android)</div>
-          <div>├── manifest.json ({scopedDocs.length} dokumen · relative path · SHA-256)</div>
-          <div>
-            └── documents/{' '}
-            {includesFiles
-              ? '(file PDF/EPUB asli dengan struktur folder bertingkat)'
-              : '(kosong — berkas fisik ditautkan ulang di Android / PC tujuan)'}
-          </div>
+          {exportFormat === 'sqlite_db' ? (
+            <>
+              <div>UniversalOfflineLibrary_Android.db</div>
+              <div>
+                └── SQLite siap-baca langsung di Android (
+                {exportScope === 'db_only'
+                  ? 'metadata, folder, bookmark, catatan, riwayat — tanpa teks/OCR'
+                  : 'semua dokumen, FTS5 siap pakai, hasil OCR halaman, bookmark, catatan, riwayat'}
+                )
+              </div>
+              <div>└── Tanpa kompresi ZIP &amp; tanpa ekstraksi — tinggal salin dan muat instan!</div>
+            </>
+          ) : (
+            <>
+              <div>
+                {exportFormat === 'uolbackup'
+                  ? 'UniversalOfflineLibrary_Backup.uolbackup'
+                  : exportFormat === 'zip'
+                    ? 'UniversalOfflineLibrary_Export.zip'
+                    : 'UniversalOfflineLibrary_Export/'}
+              </div>
+              <div>├── uolbackup_header.json (magic UOLBACKUP · format v2.0.0 · cakupan {exportScope})</div>
+              <div>
+                ├── library.db (
+                {exportScope === 'db_only'
+                  ? 'SQLite + metadata, folder, bookmark, catatan, riwayat — tanpa teks/OCR'
+                  : 'SQLite + FTS5 + hasil OCR halaman + bookmark, catatan, riwayat'}
+                )
+              </div>
+              <div>├── library_info.json (versi skema v6 · statistik OCR · kompatibilitas Android)</div>
+              <div>├── manifest.json ({scopedDocs.length} dokumen · relative path · SHA-256)</div>
+              <div>
+                └── documents/{' '}
+                {includesFiles
+                  ? '(file PDF/EPUB asli dengan struktur folder bertingkat)'
+                  : '(kosong — berkas fisik ditautkan ulang di Android / PC tujuan)'}
+              </div>
+            </>
+          )}
         </div>
 
         {isDesktopMode && (
           <div className="mt-4 space-y-2">
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              {exportFormat === 'uolbackup'
-                ? 'Lokasi Simpan File .uolbackup'
-                : exportFormat === 'zip'
-                  ? 'Lokasi Simpan File ZIP'
-                  : 'Folder Tujuan Ekspor'}
+              {exportFormat === 'sqlite_db'
+                ? 'Lokasi Simpan File Database (.db)'
+                : exportFormat === 'uolbackup'
+                  ? 'Lokasi Simpan File .uolbackup'
+                  : exportFormat === 'zip'
+                    ? 'Lokasi Simpan File ZIP'
+                    : 'Folder Tujuan Ekspor'}
             </label>
             <div className="flex flex-col gap-2 sm:flex-row">
               <input
@@ -439,11 +481,13 @@ export function ExportModal({
                 readOnly
                 value={destinationPath}
                 placeholder={
-                  exportFormat === 'uolbackup'
-                    ? 'Pilih lokasi file UniversalOfflineLibrary_Backup.uolbackup...'
-                    : exportFormat === 'zip'
-                      ? 'Pilih lokasi file UniversalOfflineLibrary_Export.zip...'
-                      : 'Pilih folder tujuan (Flashdisk / SSD / Folder Lokal)...'
+                  exportFormat === 'sqlite_db'
+                    ? 'Pilih lokasi file UniversalOfflineLibrary_Android.db...'
+                    : exportFormat === 'uolbackup'
+                      ? 'Pilih lokasi file UniversalOfflineLibrary_Backup.uolbackup...'
+                      : exportFormat === 'zip'
+                        ? 'Pilih lokasi file UniversalOfflineLibrary_Export.zip...'
+                        : 'Pilih folder tujuan (Flashdisk / SSD / Folder Lokal)...'
                 }
                 className="flex-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 font-mono-data text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               />
@@ -514,11 +558,23 @@ export function ExportModal({
         )}
 
         <div className="mt-4 rounded-md border border-slate-200 bg-slate-50/70 p-3 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-          <strong>Cara Pindahkan ke Android:</strong> Salin berkas{' '}
-          <code className="font-mono-data">.uolbackup</code> ke penyimpanan HP Android lewat kabel USB,
-          SD card, atau transfer lokal, lalu buka menu{' '}
-          <strong>Impor Perpustakaan dari Windows</strong> di aplikasi Android tanpa perlu mengindeks
-          atau menjalankan OCR ulang.
+          {exportFormat === 'sqlite_db' ? (
+            <>
+              <strong>Cara Tercepat ke Android (Tanpa Impor Berjam-jam):</strong> Salin berkas{' '}
+              <code className="font-mono-data">.db</code> ini (beserta folder file PDF/EPUB asli jika
+              belum ada di HP) ke penyimpanan Android, lalu buka menu{' '}
+              <strong>Impor / Muat DB Langsung (.db)</strong> dan pilih file ini. Database langsung
+              aktif &amp; bisa dicari dalam hitungan detik!
+            </>
+          ) : (
+            <>
+              <strong>Cara Pindahkan ke Android:</strong> Salin berkas{' '}
+              <code className="font-mono-data">.uolbackup</code> ke penyimpanan HP Android lewat
+              kabel USB, SD card, atau transfer lokal, lalu buka menu{' '}
+              <strong>Impor Perpustakaan dari Windows</strong> di aplikasi Android tanpa perlu
+              mengindeks atau menjalankan OCR ulang.
+            </>
+          )}
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
@@ -552,11 +608,13 @@ export function ExportModal({
               <span>
                 {isRunning
                   ? 'Sedang Mengekspor...'
-                  : exportFormat === 'uolbackup'
-                    ? 'Ekspor .uolbackup'
-                    : exportFormat === 'zip'
-                      ? 'Ekspor ZIP'
-                      : 'Ekspor Folder'}
+                  : exportFormat === 'sqlite_db'
+                    ? 'Ekspor DB (.db) Instan'
+                    : exportFormat === 'uolbackup'
+                      ? 'Ekspor .uolbackup'
+                      : exportFormat === 'zip'
+                        ? 'Ekspor ZIP'
+                        : 'Ekspor Folder'}
               </span>
             </button>
           ) : (

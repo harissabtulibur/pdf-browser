@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteStatement
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.JsonReader
 import android.util.JsonToken
 import androidx.documentfile.provider.DocumentFile
@@ -14,10 +15,12 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.security.MessageDigest
 import java.util.ArrayDeque
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
 
@@ -91,6 +94,14 @@ data class SafScanReport(
     val skippedExistingCount: Int,
     val failedCount: Int,
     val message: String,
+)
+
+data class DirectDbInspection(
+    val sourceUri: String,
+    val sourceFileName: String,
+    val fileSizeBytes: Long,
+    val valid: Boolean,
+    val errorMessage: String? = null,
 )
 
 private data class SafIndexedFile(
@@ -495,12 +506,372 @@ class UolBackupImporter(
         }
     }
 
+    fun inspectDirectDbUri(
+        uri: Uri,
+        sourceFileName: String,
+    ): DirectDbInspection {
+        val reportedSize = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cur ->
+                if (cur.moveToFirst()) {
+                    val idx = cur.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cur.isNull(idx)) cur.getLong(idx).coerceAtLeast(0L) else 0L
+                } else {
+                    0L
+                }
+            } ?: 0L
+        }.getOrDefault(0L)
+
+        val header = ByteArray(16)
+        val bytesRead = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                var total = 0
+                while (total < 16) {
+                    val r = input.read(header, total, 16 - total)
+                    if (r < 0) break
+                    total += r
+                }
+                total
+            } ?: -1
+        }.getOrDefault(-1)
+
+        if (bytesRead < 16) {
+            return DirectDbInspection(
+                sourceUri = uri.toString(),
+                sourceFileName = sourceFileName,
+                fileSizeBytes = reportedSize,
+                valid = false,
+                errorMessage = "Tidak dapat membaca header berkas database (.db) dari Android Storage.",
+            )
+        }
+        val expectedMagic = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+        val isSqlite = header.contentEquals(expectedMagic)
+        return if (isSqlite) {
+            DirectDbInspection(
+                sourceUri = uri.toString(),
+                sourceFileName = sourceFileName,
+                fileSizeBytes = reportedSize,
+                valid = true,
+            )
+        } else {
+            DirectDbInspection(
+                sourceUri = uri.toString(),
+                sourceFileName = sourceFileName,
+                fileSizeBytes = reportedSize,
+                valid = false,
+                errorMessage = "Berkas '$sourceFileName' bukan file database SQLite (.db) yang valid.",
+            )
+        }
+    }
+
+    fun executeDirectDbImport(
+        uri: Uri,
+        sourceFileName: String,
+        mode: UolImportMode,
+        safTreeUri: Uri?,
+        runFastRelink: Boolean = false,
+        profileManager: AndroidDatabaseProfileManager? = null,
+        newDatabaseName: String? = null,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+    ): UolBackupImportReport {
+        val startedMs = System.currentTimeMillis()
+        val preservedTheme = runCatching { repository.getSetting("app_theme", "system") }.getOrDefault("system")
+        val preservedSyncReader = runCatching { repository.getSetting("sync_reader_theme", "true") }.getOrDefault("true")
+        val preservedReaderTheme = runCatching { repository.getSetting("reader_theme", "light") }.getOrDefault("light")
+        val preservedOcrLang = runCatching { repository.getSetting("ocr_language", "ind+eng") }.getOrDefault("ind+eng")
+        val effectiveSafUriStr = safTreeUri?.toString()
+            ?: runCatching { repository.getSetting("android_saf_tree_uri", "") }.getOrDefault("").ifBlank { null }
+        val effectiveSafUri = effectiveSafUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+        var createdProfile: AndroidDatabaseProfile? = null
+        var previousProfileId = ""
+        var backupFile: File? = null
+
+        onProgress(0.05f, "Menyiapkan profil database tujuan...")
+        repository.checkpointWal()
+
+        if (mode == UolImportMode.NEW_DATABASE && profileManager != null) {
+            previousProfileId = profileManager.getActiveProfile().id
+            val desiredName = newDatabaseName?.trim()?.takeIf { it.isNotBlank() }
+                ?: sourceFileName.substringBeforeLast('.').ifBlank { "Database Impor" }
+            createdProfile = profileManager.createAndActivateProfile(desiredName)
+            repository.switchDatabaseFile(createdProfile.dbFileName)
+            writeJournal(
+                state = "IN_PROGRESS",
+                backupPath = "",
+                targetDbFileName = repository.getActiveDbFileName(),
+                previousProfileId = previousProfileId,
+                createdProfileId = createdProfile.id,
+            )
+        } else {
+            val backupDir = File(context.filesDir, "backups").apply { mkdirs() }
+            backupFile = if (repository.dbFile.exists()) {
+                File(backupDir, "library_before_db_${System.currentTimeMillis()}.db").also { dst ->
+                    repository.dbFile.copyTo(dst, overwrite = true)
+                }
+            } else {
+                null
+            }
+            writeJournal(
+                state = "IN_PROGRESS",
+                backupPath = backupFile?.absolutePath ?: "",
+                targetDbFileName = repository.getActiveDbFileName(),
+            )
+        }
+
+        val tempStreamDir = repository.dbFile.parentFile?.apply { mkdirs() } ?: context.filesDir
+        val tempDbFile = File(tempStreamDir, ".direct_db_${UUID.randomUUID().toString().take(8)}.tmp")
+
+        return try {
+            onProgress(0.12f, "Menyalin $sourceFileName langsung ke penyimpanan aplikasi...")
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Tidak dapat membuka file '$sourceFileName' dari Android Storage.")
+
+            var totalCopied = 0L
+            var lastReportBytes = 0L
+            val copyBuf = ByteArray(512 * 1024)
+            val expectedMagic = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+            var checkedHeader = false
+            input.use { rawIn ->
+                FileOutputStream(tempDbFile).buffered(512 * 1024).use { out ->
+                    while (true) {
+                        val read = rawIn.read(copyBuf)
+                        if (read < 0) break
+                        if (read > 0) {
+                            if (!checkedHeader) {
+                                if (read < 16 || !copyBuf.copyOfRange(0, 16).contentEquals(expectedMagic)) {
+                                    throw IllegalStateException("File '$sourceFileName' bukan file database SQLite (.db) yang valid.")
+                                }
+                                checkedHeader = true
+                            }
+                            out.write(copyBuf, 0, read)
+                            totalCopied += read
+                            if (totalCopied - lastReportBytes >= 8L * 1024L * 1024L) {
+                                lastReportBytes = totalCopied
+                                val mb = totalCopied / (1024L * 1024L)
+                                onProgress(0.45f, "Menyalin database ($mb MB)...")
+                            }
+                        }
+                    }
+                }
+            }
+            if (!checkedHeader || tempDbFile.length() < 4096L) {
+                throw IllegalStateException("File database terlalu kecil atau kosong.")
+            }
+
+            var docsImported = 0
+            var docsSkipped = 0
+            var foldersImported = 0
+            var pagesImported = 0
+            var ocrPreserved = 0
+            var chunksImported = 0
+            var bookmarksImported = 0
+            var notesImported = 0
+            var historyImported = 0
+
+            val existingDocCount = if (mode == UolImportMode.MERGE && repository.dbFile.exists()) {
+                runCatching {
+                    repository.openReadableDatabase().use { db ->
+                        queryIntScalarSafe(db, "SELECT COUNT(*) FROM documents")
+                    }
+                }.getOrDefault(0)
+            } else {
+                0
+            }
+            val useDirectSwap = (mode == UolImportMode.NEW_LIBRARY || mode == UolImportMode.NEW_DATABASE) || existingDocCount == 0
+
+            if (useDirectSwap) {
+                onProgress(0.62f, "Memasang database SQLite secara instan...")
+                deleteDbWithWal(repository.dbFile)
+                repository.dbFile.parentFile?.mkdirs()
+                if (!tempDbFile.renameTo(repository.dbFile)) {
+                    tempDbFile.copyTo(repository.dbFile, overwrite = true)
+                    runCatching { tempDbFile.delete() }
+                }
+                repository.invalidateSchemaCache()
+
+                onProgress(0.75f, "Memverifikasi tabel & indeks pencarian...")
+                repository.openWritableDatabase().use { db ->
+                    if (!hasTable(db, "documents")) {
+                        throw IllegalStateException("Database tidak memiliki tabel 'documents' Universal Offline Library.")
+                    }
+                    db.beginTransaction()
+                    try {
+                        db.execSQL("DELETE FROM settings WHERE key = 'active_library_root'")
+                        if (!effectiveSafUriStr.isNullOrBlank()) {
+                            db.execSQL(
+                                "INSERT INTO settings (key, value) VALUES ('android_saf_tree_uri', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                                arrayOf<Any>(effectiveSafUriStr),
+                            )
+                        }
+                        db.execSQL(
+                            "INSERT INTO settings (key, value) VALUES ('app_theme', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            arrayOf<Any>(preservedTheme),
+                        )
+                        db.execSQL(
+                            "INSERT INTO settings (key, value) VALUES ('sync_reader_theme', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            arrayOf<Any>(preservedSyncReader),
+                        )
+                        db.execSQL(
+                            "INSERT INTO settings (key, value) VALUES ('reader_theme', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            arrayOf<Any>(preservedReaderTheme),
+                        )
+                        db.execSQL(
+                            "INSERT INTO settings (key, value) VALUES ('ocr_language', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            arrayOf<Any>(preservedOcrLang),
+                        )
+                        db.execSQL("UPDATE documents SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0")
+                        db.execSQL("UPDATE folders SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0")
+                        repository.rebuildFtsIndexes(db)
+
+                        docsImported = queryIntScalar(db, "SELECT COUNT(*) FROM documents")
+                        foldersImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM folders")
+                        pagesImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM pages")
+                        ocrPreserved = queryIntScalarSafe(
+                            db,
+                            "SELECT COUNT(*) FROM pages WHERE ocr_status IN ('DONE', 'COMPLETED')",
+                        )
+                        chunksImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM content_chunks")
+                        bookmarksImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM bookmarks")
+                        notesImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM notes")
+                        historyImported = queryIntScalarSafe(db, "SELECT COUNT(*) FROM reading_history")
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
+                }
+            } else {
+                onProgress(0.62f, "Menggabungkan isi .db ke database aktif...")
+                val srcDb = SQLiteDatabase.openDatabase(
+                    tempDbFile.absolutePath,
+                    null,
+                    SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                )
+                try {
+                    if (!hasTable(srcDb, "documents")) {
+                        throw IllegalStateException("Database tidak memiliki tabel 'documents' Universal Offline Library.")
+                    }
+                    repository.openWritableDatabase().use { dstDb ->
+                        dstDb.beginTransaction()
+                        try {
+                            if (!effectiveSafUriStr.isNullOrBlank()) {
+                                dstDb.execSQL(
+                                    "INSERT INTO settings (key, value) VALUES ('android_saf_tree_uri', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                                    arrayOf<Any>(effectiveSafUriStr),
+                                )
+                            }
+                            val folderIdMap = mergeFoldersTx(srcDb, dstDb)
+                            foldersImported = folderIdMap.size
+                            val docStats = mergeDocumentsAndContentTx(srcDb, dstDb, folderIdMap) { subFrac, msg ->
+                                onProgress(0.64f + subFrac * 0.22f, msg)
+                            }
+                            docsImported = docStats.importedDocs
+                            docsSkipped = docStats.skippedDuplicates
+                            pagesImported = docStats.importedPages
+                            ocrPreserved = docStats.ocrPagesPreserved
+                            chunksImported = docStats.importedChunks
+                            bookmarksImported = docStats.importedBookmarks
+                            notesImported = docStats.importedNotes
+                            historyImported = docStats.importedHistory
+                            repository.rebuildFtsIndexes(dstDb)
+                            dstDb.setTransactionSuccessful()
+                        } finally {
+                            dstDb.endTransaction()
+                        }
+                    }
+                } finally {
+                    srcDb.close()
+                    runCatching { tempDbFile.delete() }
+                }
+            }
+
+            val relinkReport = if (runFastRelink && effectiveSafUri != null) {
+                relinkDocuments(effectiveSafUri, fastMode = true) { subFrac, msg ->
+                    onProgress(0.86f + subFrac * 0.10f, msg)
+                }
+            } else {
+                null
+            }
+
+            onProgress(0.97f, "Menyelesaikan pemuatan database...")
+            repository.checkpointWal()
+            clearJournal()
+            val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.1)
+            val elapsedLabel = String.format(Locale.US, "%.1f", elapsedSec)
+
+            UolBackupImportReport(
+                ok = true,
+                mode = mode,
+                exportScope = "sqlite_db",
+                documentsImported = docsImported,
+                documentsMergedSkipped = docsSkipped,
+                foldersImported = foldersImported,
+                pagesImported = pagesImported,
+                ocrPagesPreserved = ocrPreserved,
+                chunksImported = chunksImported,
+                bookmarksImported = bookmarksImported,
+                notesImported = notesImported,
+                historyImported = historyImported,
+                filesExtractedToSaf = 0,
+                filesLinked = relinkReport?.linkedCount ?: 0,
+                filesMissing = relinkReport?.missingCount ?: 0,
+                backupPath = backupFile?.absolutePath,
+                message = buildString {
+                    if (createdProfile != null) {
+                        append("Database '${createdProfile.name}' dimuat instan dalam ${elapsedLabel} dtk: ")
+                    } else {
+                        append("Database .db dimuat instan dalam ${elapsedLabel} dtk: ")
+                    }
+                    append("$docsImported dokumen, $ocrPreserved halaman OCR, $chunksImported chunk FTS5 siap dicari.")
+                    if (relinkReport != null) {
+                        append(" Tertaut: ${relinkReport.linkedCount}, belum ditemukan: ${relinkReport.missingCount}.")
+                    } else if (effectiveSafUri != null) {
+                        append(" File PDF/EPUB akan ditautkan otomatis saat dibuka dari folder SAF terpilih.")
+                    } else {
+                        append(" Pilih Folder SAF kapan saja untuk membuka file PDF/EPUB.")
+                    }
+                },
+            )
+        } catch (ex: Throwable) {
+            runCatching { tempDbFile.delete() }
+            if (createdProfile != null && profileManager != null) {
+                runCatching {
+                    profileManager.deleteProfile(createdProfile.id)
+                    val restored = if (previousProfileId.isNotBlank()) {
+                        profileManager.switchActiveProfile(previousProfileId)
+                    } else {
+                        profileManager.getActiveProfile()
+                    }
+                    if (restored != null) {
+                        repository.switchDatabaseFile(restored.dbFileName)
+                    }
+                }
+            } else if (backupFile != null && backupFile.exists()) {
+                runCatching {
+                    deleteDbWithWal(repository.dbFile)
+                    repository.dbFile.parentFile?.mkdirs()
+                    backupFile.copyTo(repository.dbFile, overwrite = true)
+                    repository.invalidateSchemaCache()
+                }
+            }
+            clearJournal()
+            UolBackupImportReport(
+                ok = false,
+                mode = mode,
+                exportScope = "sqlite_db",
+                backupPath = backupFile?.absolutePath,
+                message = "Gagal memuat file .db: ${ex.message ?: ex.javaClass.simpleName}",
+            )
+        }
+    }
+
     fun executeImport(
         inspection: UolBackupInspection,
         mode: UolImportMode,
         safTreeUri: Uri?,
         profileManager: AndroidDatabaseProfileManager? = null,
         newDatabaseName: String? = null,
+        autoRelink: Boolean = false,
+        fastRelinkMode: Boolean = true,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): UolBackupImportReport {
         if (!inspection.valid) {
@@ -714,9 +1085,14 @@ class UolBackupImporter(
                 }
             }
 
-            // Multi-strategy relink against SAF folder (and local cache)
-            val relinkReport = relinkDocuments(safTreeUri) { subFrac, msg ->
-                onProgress(0.60f + subFrac * 0.34f, msg)
+            // Multi-strategy relink against SAF folder (optional when db_only / db_ocr_index for fast load)
+            val shouldRunRelink = (autoRelink || inspection.includesFiles) && safTreeUri != null
+            val relinkReport = if (shouldRunRelink) {
+                relinkDocuments(safTreeUri, fastMode = fastRelinkMode) { subFrac, msg ->
+                    onProgress(0.60f + subFrac * 0.34f, msg)
+                }
+            } else {
+                null
             }
 
             onProgress(0.95f, "Menyimpan perubahan ke database permanen...")
@@ -743,8 +1119,8 @@ class UolBackupImporter(
                 notesImported = notesImported,
                 historyImported = historyImported,
                 filesExtractedToSaf = extractedFilesCount,
-                filesLinked = relinkReport.linkedCount,
-                filesMissing = relinkReport.missingCount,
+                filesLinked = relinkReport?.linkedCount ?: 0,
+                filesMissing = relinkReport?.missingCount ?: 0,
                 backupPath = backupFile?.absolutePath,
                 message = buildString {
                     if (createdProfile != null) {
@@ -754,9 +1130,13 @@ class UolBackupImporter(
                     }
                     append("$docsImported dokumen diproses, ")
                     append("$ocrPreserved halaman OCR dipertahankan, $bookmarksImported bookmark, ")
-                    append("$notesImported catatan. File tertaut: ${relinkReport.linkedCount}, ")
-                    append("hilang/belum ditautkan: ${relinkReport.missingCount}. ")
-                    append("Total koleksi di database ini: ${finalSummary.totalDocuments} dokumen.")
+                    append("$notesImported catatan.")
+                    if (relinkReport != null) {
+                        append(" File tertaut: ${relinkReport.linkedCount}, hilang/belum ditautkan: ${relinkReport.missingCount}.")
+                    } else {
+                        append(" Penautan file massal dilewati agar cepat (file akan ditautkan otomatis saat dibuka atau lewat tombol Relink).")
+                    }
+                    append(" Total koleksi di database ini: ${finalSummary.totalDocuments} dokumen.")
                 },
                 warnings = warnings,
             )
@@ -801,6 +1181,7 @@ class UolBackupImporter(
      */
     fun relinkDocuments(
         safTreeUri: Uri?,
+        fastMode: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> },
     ): SafRelinkReport {
         val safFiles = if (safTreeUri != null) {
@@ -962,8 +1343,8 @@ class UolBackupImporter(
                                     }
                                 }
 
-                                // Strategy 3: SHA-256 file_hash match among same-size files up to 64 MB (even if renamed)
-                                if (matchedSaf == null && expectedHash.length == 64 && expectedSize in 1L..(64L * 1024L * 1024L)) {
+                                // Strategy 3: SHA-256 file_hash match among same-size files up to 64 MB (skipped in fastMode to keep relink under seconds)
+                                if (!fastMode && matchedSaf == null && expectedHash.length == 64 && expectedSize in 1L..(64L * 1024L * 1024L)) {
                                     val sameSize = bySize[expectedSize].orEmpty()
                                     for (cand in sameSize) {
                                         val candHash = hashCache.getOrPut(cand.uri.toString()) {

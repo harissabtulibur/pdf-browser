@@ -33,6 +33,7 @@ import com.uol.library.data.AndroidFolderItem
 import com.uol.library.data.AndroidNoteItem
 import com.uol.library.data.AndroidReadingHistoryItem
 import com.uol.library.data.AndroidSearchResult
+import com.uol.library.data.DirectDbInspection
 import com.uol.library.data.OcrCheckpointRepository
 import com.uol.library.data.SafRelinkReport
 import com.uol.library.data.UolBackupImportReport
@@ -164,6 +165,7 @@ class MainActivity : ComponentActivity() {
             var pendingSafAction by remember { mutableStateOf("relink") }
             var pendingSafNewDbName by remember { mutableStateOf<String?>(null) }
 
+            var directDbInspection by remember { mutableStateOf<DirectDbInspection?>(null) }
             var backupInspection by remember { mutableStateOf<UolBackupInspection?>(null) }
             var isInspectingBackup by remember { mutableStateOf(false) }
             var inspectionProgressText by remember { mutableStateOf<String?>(null) }
@@ -338,6 +340,43 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val pickDirectDbLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    isInspectingBackup = true
+                    inspectionProgressText = "Memeriksa header SQLite (.db)..."
+                    importReport = null
+                    relinkReport = null
+                    backupInspection = null
+                    activeSection = AndroidNavSection.IMPORT_BACKUP
+                    try {
+                        val insp = withContext(Dispatchers.IO) {
+                            val fileName = resolveDisplayName(uri)
+                            backupImporter.inspectDirectDbUri(uri, fileName)
+                        }
+                        directDbInspection = insp
+                        if (!insp.valid) {
+                            statusMessage = insp.errorMessage ?: "File database .db tidak valid."
+                        }
+                    } catch (t: Throwable) {
+                        val msg = t.message ?: "Gagal memeriksa file .db (${t.javaClass.simpleName})."
+                        directDbInspection = DirectDbInspection(
+                            sourceUri = uri.toString(),
+                            sourceFileName = "library.db",
+                            fileSizeBytes = 0L,
+                            valid = false,
+                            errorMessage = msg,
+                        )
+                        statusMessage = msg
+                    } finally {
+                        isInspectingBackup = false
+                        inspectionProgressText = null
+                    }
+                }
+            }
+
             val pickBackupLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument(),
             ) { uri: Uri? ->
@@ -347,6 +386,7 @@ class MainActivity : ComponentActivity() {
                     inspectionProgressText = "Membuka berkas paket..."
                     importReport = null
                     relinkReport = null
+                    directDbInspection = null
                     activeSection = AndroidNavSection.IMPORT_BACKUP
                     try {
                         val insp = withContext(Dispatchers.IO) {
@@ -434,6 +474,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             if (actionMode == "scan_new") {
+                                directDbInspection = null
                                 backupInspection = null
                                 importReport = null
                                 relinkReport = null
@@ -453,11 +494,11 @@ class MainActivity : ComponentActivity() {
                         withContext(Dispatchers.IO) {
                             repository.setSetting("android_saf_tree_uri", uriStr)
                         }
-                        if (activeSection != AndroidNavSection.IMPORT_BACKUP || backupInspection == null) {
+                        if (activeSection != AndroidNavSection.IMPORT_BACKUP || (backupInspection == null && directDbInspection == null)) {
                             runCatching {
                                 statusMessage = "Memindai folder SAF untuk menautkan berkas..."
                                 val relink = withContext(Dispatchers.IO) {
-                                    backupImporter.relinkDocuments(treeUri) { frac, stepMsg ->
+                                    backupImporter.relinkDocuments(treeUri, fastMode = true) { frac, stepMsg ->
                                         val pct = (frac * 100f).toInt().coerceIn(0, 100)
                                         scope.launch(Dispatchers.Main) {
                                             statusMessage = "$pct% · $stepMsg"
@@ -471,7 +512,8 @@ class MainActivity : ComponentActivity() {
                                 statusMessage = "Gagal menautkan folder SAF: ${err.message ?: err.javaClass.simpleName}"
                             }
                         } else {
-                            statusMessage = "Folder SAF berhasil dipilih. Anda dapat melanjutkan impor paket."
+                            refreshAllLibraryState()
+                            statusMessage = "Folder SAF berhasil dipilih. Anda dapat melanjutkan memuat database."
                         }
                     }
                 }
@@ -486,7 +528,7 @@ class MainActivity : ComponentActivity() {
                         runCatching {
                             statusMessage = "Memindai folder SAF untuk menautkan ulang berkas..."
                             val relink = withContext(Dispatchers.IO) {
-                                backupImporter.relinkDocuments(existingSaf) { frac, stepMsg ->
+                                backupImporter.relinkDocuments(existingSaf, fastMode = true) { frac, stepMsg ->
                                     val pct = (frac * 100f).toInt().coerceIn(0, 100)
                                     scope.launch(Dispatchers.Main) {
                                         statusMessage = "$pct% · $stepMsg"
@@ -693,6 +735,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (switched != null) {
                                         activeReader = null
+                                        directDbInspection = null
                                         backupInspection = null
                                         importReport = null
                                         relinkReport = null
@@ -718,6 +761,7 @@ class MainActivity : ComponentActivity() {
                                         profile
                                     }
                                     activeReader = null
+                                    directDbInspection = null
                                     backupInspection = null
                                     importReport = null
                                     relinkReport = null
@@ -777,6 +821,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (deleted) {
                                         activeReader = null
+                                        directDbInspection = null
                                         backupInspection = null
                                         importReport = null
                                         relinkReport = null
@@ -791,6 +836,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         safTreeUriString = safTreeUriString,
+                        directDbInspection = directDbInspection,
                         backupInspection = backupInspection,
                         isInspectingBackup = isInspectingBackup,
                         inspectionProgressText = inspectionProgressText,
@@ -799,6 +845,68 @@ class MainActivity : ComponentActivity() {
                         importProgressText = importProgressText,
                         importReport = importReport,
                         relinkReport = relinkReport,
+                        onPickDirectDbFile = {
+                            pickDirectDbLauncher.launch(
+                                arrayOf(
+                                    "application/octet-stream",
+                                    "application/x-sqlite3",
+                                    "application/vnd.sqlite3",
+                                    "*/*",
+                                ),
+                            )
+                        },
+                        onExecuteDirectDbImport = { mode, newDbName, runFastRelink ->
+                            if (isImportingBackup) return@LibraryShellScreen
+                            val insp = directDbInspection ?: return@LibraryShellScreen
+                            val uri = runCatching { Uri.parse(insp.sourceUri) }.getOrNull() ?: return@LibraryShellScreen
+                            val safUri = safTreeUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                            scope.launch {
+                                isImportingBackup = true
+                                importProgressFraction = 0.05f
+                                importProgressText = "Memulai pemuatan instan ${insp.sourceFileName}..."
+                                try {
+                                    val report = withContext(Dispatchers.IO) {
+                                        backupImporter.executeDirectDbImport(
+                                            uri = uri,
+                                            sourceFileName = insp.sourceFileName,
+                                            mode = mode,
+                                            safTreeUri = safUri,
+                                            runFastRelink = runFastRelink,
+                                            profileManager = profileManager,
+                                            newDatabaseName = newDbName,
+                                        ) { frac, msg ->
+                                            scope.launch(Dispatchers.Main) {
+                                                if (isImportingBackup) {
+                                                    importProgressFraction = frac.coerceIn(0f, 1f)
+                                                    importProgressText = msg
+                                                }
+                                            }
+                                        }
+                                    }
+                                    importProgressFraction = 0.99f
+                                    importProgressText = "Memuat ulang daftar koleksi..."
+                                    importReport = report
+                                    if (report.ok) {
+                                        directDbInspection = null
+                                    }
+                                    refreshAllLibraryState("")
+                                    statusMessage = report.message
+                                } catch (t: Throwable) {
+                                    val msg = t.message ?: "Gagal memuat file .db (${t.javaClass.simpleName})."
+                                    importReport = UolBackupImportReport(
+                                        ok = false,
+                                        mode = mode,
+                                        exportScope = "sqlite_db",
+                                        message = msg,
+                                    )
+                                    statusMessage = msg
+                                } finally {
+                                    isImportingBackup = false
+                                    importProgressFraction = null
+                                    importProgressText = null
+                                }
+                            }
+                        },
                         onPickBackupFile = {
                             pickBackupLauncher.launch(
                                 arrayOf(
@@ -813,7 +921,7 @@ class MainActivity : ComponentActivity() {
                             pendingSafNewDbName = null
                             pickSafTreeLauncher.launch(null)
                         },
-                        onExecuteBackupImport = { mode, newDbName ->
+                        onExecuteBackupImport = { mode, newDbName, autoRelink ->
                             if (isImportingBackup) return@LibraryShellScreen
                             val insp = backupInspection ?: return@LibraryShellScreen
                             val safUri = safTreeUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -829,6 +937,8 @@ class MainActivity : ComponentActivity() {
                                             safTreeUri = safUri,
                                             profileManager = profileManager,
                                             newDatabaseName = newDbName,
+                                            autoRelink = autoRelink,
+                                            fastRelinkMode = true,
                                         ) { frac, msg ->
                                             scope.launch(Dispatchers.Main) {
                                                 if (isImportingBackup) {
@@ -841,6 +951,9 @@ class MainActivity : ComponentActivity() {
                                     importProgressFraction = 0.99f
                                     importProgressText = "Memuat ulang daftar koleksi..."
                                     importReport = report
+                                    if (report.ok) {
+                                        backupInspection = null
+                                    }
                                     refreshAllLibraryState()
                                     statusMessage = report.message
                                 } catch (t: Throwable) {
@@ -882,45 +995,11 @@ class MainActivity : ComponentActivity() {
                             if (target == null) {
                                 statusMessage = "Dokumen tidak ditemukan dalam database lokal."
                             } else {
-                                val resolvedSource = target.resolvedSourcePathOrUri
-                                    ?: repository.resolveDocumentSourcePathOrUri(docId, resolveLocalPath)
-                                if (resolvedSource.isNullOrBlank()) {
-                                    statusMessage = "Berkas fisik '${target.fileName}' belum ditautkan ke penyimpanan Android (status: MISSING). Indeks teks, hasil OCR, bookmark & catatan tetap tersedia. Gunakan menu 'Tautkan Ulang Folder (Relink)'."
-                                } else {
-                                    activeReader = ActiveAndroidReaderState(
-                                        documentId = target.id,
-                                        title = target.title,
-                                        format = target.format,
-                                        sourcePathOrUri = resolvedSource,
-                                        relativePath = target.relativePath,
-                                        pageNumber = page.coerceAtLeast(1),
-                                        sectionIdentifier = secId,
-                                    )
-                                }
-                            }
-                        },
-                        onOpenExternalPdf = { docId, pathOrRel, page ->
-                            val doc = documents.firstOrNull { it.id == docId }
-                            val resolved = doc?.resolvedSourcePathOrUri
-                                ?: repository.resolveDocumentSourcePathOrUri(docId, resolveLocalPath)
-                                ?: if (pathOrRel.startsWith("content://") || pathOrRel.startsWith("/")) pathOrRel else resolveLocalPath(pathOrRel)
-                            val res = ExternalPdfOpener.openPdfAtPage(
-                                context = this@MainActivity,
-                                fileOrUri = resolved,
-                                pageNumber = page,
-                            )
-                            externalNoticeDocId = docId
-                            externalNotice = res
-                        },
-                        onOpenSearchResultInternal = { resItem ->
-                            val targetDbId = resItem.databaseId
-                            if (targetDbId == activeDatabaseProfile.id) {
-                                val target = documents.firstOrNull { it.id == resItem.documentId }
-                                if (target == null) {
-                                    statusMessage = "Dokumen tidak ditemukan dalam database lokal."
-                                } else {
+                                scope.launch {
                                     val resolvedSource = target.resolvedSourcePathOrUri
-                                        ?: repository.resolveDocumentSourcePathOrUri(resItem.documentId, resolveLocalPath)
+                                        ?: withContext(Dispatchers.IO) {
+                                            repository.resolveDocumentSourcePathOrUri(docId, resolveLocalPath)
+                                        }
                                     if (resolvedSource.isNullOrBlank()) {
                                         statusMessage = "Berkas fisik '${target.fileName}' belum ditautkan ke penyimpanan Android (status: MISSING). Indeks teks, hasil OCR, bookmark & catatan tetap tersedia. Gunakan menu 'Tautkan Ulang Folder (Relink)'."
                                     } else {
@@ -930,9 +1009,55 @@ class MainActivity : ComponentActivity() {
                                             format = target.format,
                                             sourcePathOrUri = resolvedSource,
                                             relativePath = target.relativePath,
-                                            pageNumber = (resItem.pageNumber ?: 1).coerceAtLeast(1),
-                                            sectionIdentifier = resItem.sectionIdentifier,
+                                            pageNumber = page.coerceAtLeast(1),
+                                            sectionIdentifier = secId,
                                         )
+                                    }
+                                }
+                            }
+                        },
+                        onOpenExternalPdf = { docId, pathOrRel, page ->
+                            scope.launch {
+                                val doc = documents.firstOrNull { it.id == docId }
+                                val resolved = doc?.resolvedSourcePathOrUri
+                                    ?: withContext(Dispatchers.IO) {
+                                        repository.resolveDocumentSourcePathOrUri(docId, resolveLocalPath)
+                                    }
+                                    ?: if (pathOrRel.startsWith("content://") || pathOrRel.startsWith("/")) pathOrRel else resolveLocalPath(pathOrRel)
+                                val res = ExternalPdfOpener.openPdfAtPage(
+                                    context = this@MainActivity,
+                                    fileOrUri = resolved,
+                                    pageNumber = page,
+                                )
+                                externalNoticeDocId = docId
+                                externalNotice = res
+                            }
+                        },
+                        onOpenSearchResultInternal = { resItem ->
+                            val targetDbId = resItem.databaseId
+                            if (targetDbId == activeDatabaseProfile.id) {
+                                val target = documents.firstOrNull { it.id == resItem.documentId }
+                                if (target == null) {
+                                    statusMessage = "Dokumen tidak ditemukan dalam database lokal."
+                                } else {
+                                    scope.launch {
+                                        val resolvedSource = target.resolvedSourcePathOrUri
+                                            ?: withContext(Dispatchers.IO) {
+                                                repository.resolveDocumentSourcePathOrUri(resItem.documentId, resolveLocalPath)
+                                            }
+                                        if (resolvedSource.isNullOrBlank()) {
+                                            statusMessage = "Berkas fisik '${target.fileName}' belum ditautkan ke penyimpanan Android (status: MISSING). Indeks teks, hasil OCR, bookmark & catatan tetap tersedia. Gunakan menu 'Tautkan Ulang Folder (Relink)'."
+                                        } else {
+                                            activeReader = ActiveAndroidReaderState(
+                                                documentId = target.id,
+                                                title = target.title,
+                                                format = target.format,
+                                                sourcePathOrUri = resolvedSource,
+                                                relativePath = target.relativePath,
+                                                pageNumber = (resItem.pageNumber ?: 1).coerceAtLeast(1),
+                                                sectionIdentifier = resItem.sectionIdentifier,
+                                            )
+                                        }
                                     }
                                 }
                             } else if (ocrProgress.state == AndroidOcrRunState.RUNNING || ocrProgress.state == AndroidOcrRunState.PAUSED) {
@@ -982,21 +1107,25 @@ class MainActivity : ComponentActivity() {
                             val targetDbId = resItem.databaseId
                             val pageNum = (resItem.pageNumber ?: 1).coerceAtLeast(1)
                             if (targetDbId == activeDatabaseProfile.id) {
-                                val doc = documents.firstOrNull { it.id == resItem.documentId }
-                                val resolved = doc?.resolvedSourcePathOrUri
-                                    ?: repository.resolveDocumentSourcePathOrUri(resItem.documentId, resolveLocalPath)
-                                    ?: if (resItem.relativePath.startsWith("content://") || resItem.relativePath.startsWith("/")) {
-                                        resItem.relativePath
-                                    } else {
-                                        resolveLocalPath(resItem.relativePath)
-                                    }
-                                val res = ExternalPdfOpener.openPdfAtPage(
-                                    context = this@MainActivity,
-                                    fileOrUri = resolved,
-                                    pageNumber = pageNum,
-                                )
-                                externalNoticeDocId = resItem.documentId
-                                externalNotice = res
+                                scope.launch {
+                                    val doc = documents.firstOrNull { it.id == resItem.documentId }
+                                    val resolved = doc?.resolvedSourcePathOrUri
+                                        ?: withContext(Dispatchers.IO) {
+                                            repository.resolveDocumentSourcePathOrUri(resItem.documentId, resolveLocalPath)
+                                        }
+                                        ?: if (resItem.relativePath.startsWith("content://") || resItem.relativePath.startsWith("/")) {
+                                            resItem.relativePath
+                                        } else {
+                                            resolveLocalPath(resItem.relativePath)
+                                        }
+                                    val res = ExternalPdfOpener.openPdfAtPage(
+                                        context = this@MainActivity,
+                                        fileOrUri = resolved,
+                                        pageNumber = pageNum,
+                                    )
+                                    externalNoticeDocId = resItem.documentId
+                                    externalNotice = res
+                                }
                             } else if (ocrProgress.state == AndroidOcrRunState.RUNNING || ocrProgress.state == AndroidOcrRunState.PAUSED) {
                                 statusMessage = "Hentikan proses OCR terlebih dahulu sebelum membuka dokumen dari database '${resItem.databaseName}'."
                             } else if (isImportingBackup || isScanningSafFolder) {
