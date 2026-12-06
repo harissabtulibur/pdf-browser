@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -39,11 +40,34 @@ class LibraryDatabase:
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
+        last_err: sqlite3.OperationalError | None = None
+        conn: sqlite3.Connection | None = None
+        for attempt in range(6):
+            try:
+                conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout = 30000;")
+                conn.execute("PRAGMA foreign_keys = ON;")
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("PRAGMA synchronous = NORMAL;")
+                last_err = None
+                break
+            except sqlite3.OperationalError as exc:
+                last_err = exc
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+                if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+
+        if conn is None:
+            assert last_err is not None
+            raise last_err
+
         try:
             yield conn
             conn.commit()
@@ -52,6 +76,22 @@ class LibraryDatabase:
             raise
         finally:
             conn.close()
+
+    def checkpoint_wal(self, mode: str = "TRUNCATE") -> None:
+        """Flush WAL pages back into library.db safely before shutdown or backup."""
+        if not self.db_path.exists():
+            return
+        safe_mode = mode if mode in ("PASSIVE", "FULL", "RESTART", "TRUNCATE") else "PASSIVE"
+        try:
+            conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+            try:
+                conn.execute("PRAGMA busy_timeout = 10000;")
+                conn.execute(f"PRAGMA wal_checkpoint({safe_mode});")
+                conn.commit()
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            logger.debug("WAL checkpoint skipped (%s): %s", safe_mode, exc)
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:

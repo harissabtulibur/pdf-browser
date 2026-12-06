@@ -406,7 +406,8 @@ class UolBackupImporter(
         val warnings = mutableListOf<String>()
         var extractedFilesCount = 0
 
-        // Create backup of active library.db + crash journal before touching database
+        // Flush WAL into library.db before taking pre-import backup snapshot
+        repository.checkpointWal()
         val backupDir = File(context.filesDir, "backups").apply { mkdirs() }
         val backupFile = if (repository.dbFile.exists()) {
             File(backupDir, "library_before_import_${System.currentTimeMillis()}.db").also { dst ->
@@ -535,6 +536,9 @@ class UolBackupImporter(
 
             // Multi-strategy relink against SAF folder (and local cache)
             val relinkReport = relinkDocuments(safTreeUri)
+
+            // Flush WAL so newly imported data persists directly in library.db across app restarts
+            repository.checkpointWal()
 
             // Post-import verification
             val finalSummary = repository.getDashboardSummary()

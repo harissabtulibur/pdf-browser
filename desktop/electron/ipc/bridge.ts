@@ -5,6 +5,11 @@ import path from 'path';
 
 let pythonProc: ChildProcessWithoutNullStreams | null = null;
 let stdoutBuffer = '';
+let recentStderr = '';
+let activeDbPath: string | null = null;
+let isShuttingDown = false;
+let ipcHandlersRegistered = false;
+let currentWindowGetter: () => BrowserWindow | null = () => null;
 let requestCounter = 0;
 const pendingRequests = new Map<
   number,
@@ -149,12 +154,17 @@ function getBackendCommand(): { command: string; args: string[] } {
 }
 
 export function startPythonBackend(dbPath: string): void {
-  if (pythonProc) return;
+  activeDbPath = dbPath;
+  isShuttingDown = false;
+  if (pythonProc && !pythonProc.killed && pythonProc.stdin.writable) return;
+  stdoutBuffer = '';
+  recentStderr = '';
+
   const { command, args } = getBackendCommand();
   const resourcesDir = resolveResourcesDir();
   const ocrDir = path.join(resourcesDir, 'ocr');
   const tessdataDir = path.join(ocrDir, 'tessdata');
-  pythonProc = spawn(command, [...args, '--db', dbPath], {
+  const spawned = spawn(command, [...args, '--db', dbPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
     shell: false,
     env: {
@@ -167,8 +177,9 @@ export function startPythonBackend(dbPath: string): void {
       TESSDATA_PREFIX: tessdataDir,
     },
   });
+  pythonProc = spawned;
 
-  pythonProc.stdout.on('data', (chunk: Buffer) => {
+  spawned.stdout.on('data', (chunk: Buffer) => {
     stdoutBuffer += chunk.toString('utf-8');
     const lines = stdoutBuffer.split('\n');
     stdoutBuffer = lines.pop() ?? '';
@@ -188,25 +199,94 @@ export function startPythonBackend(dbPath: string): void {
     }
   });
 
-  pythonProc.on('exit', () => {
+  spawned.stderr.on('data', (chunk: Buffer) => {
+    const text = chunk.toString('utf-8');
+    recentStderr = (recentStderr + text).slice(-1600);
+  });
+
+  spawned.on('error', (err: Error) => {
+    recentStderr = (recentStderr + `\nSpawn error: ${err.message}`).slice(-1600);
+  });
+
+  spawned.on('exit', (code, signal) => {
+    if (pythonProc === spawned) {
+      pythonProc = null;
+    }
+    stdoutBuffer = '';
+    const detail = recentStderr.trim();
+    const exitMessage = detail
+      ? `Proses backend Python berhenti (code=${String(code)}, signal=${String(signal)}): ${detail.slice(-400)}`
+      : `Proses backend Python berhenti secara tidak terduga (code=${String(code)}).`;
     for (const [, pending] of pendingRequests) {
-      pending.reject(new Error('Proses backend Python berhenti secara tidak terduga.'));
+      pending.reject(new Error(exitMessage));
     }
     pendingRequests.clear();
-    pythonProc = null;
   });
 }
 
-export function stopPythonBackend(): void {
-  if (pythonProc) {
-    pythonProc.kill();
-    pythonProc = null;
+export function stopPythonBackend(): Promise<void> {
+  isShuttingDown = true;
+  const proc = pythonProc;
+  pythonProc = null;
+  if (!proc) {
+    return Promise.resolve();
   }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+
+    const forceTimer = setTimeout(() => {
+      try {
+        if (!proc.killed) {
+          proc.kill();
+        }
+      } catch {
+        // Ignore kill error on already-exited child
+      }
+      finish();
+    }, 1500);
+
+    proc.once('exit', () => {
+      clearTimeout(forceTimer);
+      finish();
+    });
+
+    try {
+      if (proc.stdin.writable) {
+        proc.stdin.write(JSON.stringify({ action: 'shutdown', requestId: -1 }) + '\n');
+        proc.stdin.end();
+      } else {
+        proc.kill();
+      }
+    } catch {
+      try {
+        proc.kill();
+      } catch {
+        clearTimeout(forceTimer);
+        finish();
+      }
+    }
+  });
 }
 
 function invokePython(payload: Record<string, unknown>): Promise<unknown> {
+  if ((!pythonProc || !pythonProc.stdin.writable) && !isShuttingDown && activeDbPath) {
+    startPythonBackend(activeDbPath);
+  }
   if (!pythonProc || !pythonProc.stdin.writable) {
-    return Promise.reject(new Error('Backend Python lokal tidak aktif.'));
+    const detail = recentStderr.trim();
+    return Promise.reject(
+      new Error(
+        detail
+          ? `Backend Python lokal tidak aktif: ${detail.slice(-300)}`
+          : 'Backend Python lokal tidak aktif.',
+      ),
+    );
   }
   const action = payload.action;
   if (typeof action !== 'string' || !ALLOWED_ACTIONS.has(action)) {
@@ -245,15 +325,35 @@ function invokePython(payload: Record<string, unknown>): Promise<unknown> {
   const requestId = ++requestCounter;
   return new Promise((resolve, reject) => {
     pendingRequests.set(requestId, { resolve, reject });
-    pythonProc!.stdin.write(JSON.stringify({ ...payload, requestId }) + '\n');
+    try {
+      pythonProc!.stdin.write(JSON.stringify({ ...payload, requestId }) + '\n');
+    } catch (err) {
+      pendingRequests.delete(requestId);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 
-export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): void {
+function getDialogParentWindow(): BrowserWindow | undefined {
+  const win = currentWindowGetter() ?? BrowserWindow.getFocusedWindow();
+  return win && !win.isDestroyed() ? win : undefined;
+}
+
+export function registerIpcHandlers(
+  getMainWindow: () => BrowserWindow | null,
+  dbPath: string,
+): void {
+  currentWindowGetter = getMainWindow;
+  activeDbPath = dbPath;
+  if (ipcHandlersRegistered) {
+    return;
+  }
+  ipcHandlersRegistered = true;
+
   ipcMain.handle('app:getRuntimeInfo', async () => ({
     appVersion: app.getVersion(),
     userDataPath: app.getPath('userData'),
-    dbPath,
+    dbPath: activeDbPath ?? dbPath,
   }));
 
   ipcMain.handle('dialog:selectFolder', async (_event, customTitle?: unknown) => {
@@ -261,10 +361,14 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
       typeof customTitle === 'string' && customTitle.trim()
         ? customTitle.trim().slice(0, 120)
         : 'Pilih Folder Koleksi Dokumen';
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const parent = getDialogParentWindow();
+    const opts: Electron.OpenDialogOptions = {
       properties: ['openDirectory', 'createDirectory'],
       title,
-    });
+    };
+    const result = parent
+      ? await dialog.showOpenDialog(parent, opts)
+      : await dialog.showOpenDialog(opts);
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
@@ -274,11 +378,15 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
   });
 
   ipcMain.handle('dialog:selectDocumentFile', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const parent = getDialogParentWindow();
+    const opts: Electron.OpenDialogOptions = {
       properties: ['openFile'],
       title: 'Pilih Lokasi Berkas Pengganti',
       filters: [{ name: 'Dokumen PDF & EPUB', extensions: ['pdf', 'epub'] }],
-    });
+    };
+    const result = parent
+      ? await dialog.showOpenDialog(parent, opts)
+      : await dialog.showOpenDialog(opts);
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
@@ -289,7 +397,8 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
 
   ipcMain.handle('dialog:selectExportZipPath', async (_event, exportFormat?: unknown) => {
     const isUolBackup = String(exportFormat ?? '').toLowerCase() === 'uolbackup';
-    const result = await dialog.showSaveDialog(mainWindow, {
+    const parent = getDialogParentWindow();
+    const opts: Electron.SaveDialogOptions = {
       title: isUolBackup
         ? 'Simpan Paket Backup Perpustakaan (.uolbackup)'
         : 'Simpan Paket Ekspor ZIP Perpustakaan',
@@ -299,7 +408,10 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
       filters: isUolBackup
         ? [{ name: 'Paket Backup UOL (.uolbackup)', extensions: ['uolbackup'] }]
         : [{ name: 'Arsip ZIP Perpustakaan', extensions: ['zip'] }],
-    });
+    };
+    const result = parent
+      ? await dialog.showSaveDialog(parent, opts)
+      : await dialog.showSaveDialog(opts);
     if (result.canceled || !result.filePath) {
       return null;
     }
@@ -309,11 +421,15 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
   });
 
   ipcMain.handle('dialog:selectImportZipFile', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const parent = getDialogParentWindow();
+    const opts: Electron.OpenDialogOptions = {
       properties: ['openFile'],
       title: 'Pilih Paket Perpustakaan (.uolbackup / .zip)',
       filters: [{ name: 'Paket Perpustakaan UOL', extensions: ['uolbackup', 'zip'] }],
-    });
+    };
+    const result = parent
+      ? await dialog.showOpenDialog(parent, opts)
+      : await dialog.showOpenDialog(opts);
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
@@ -330,11 +446,15 @@ export function registerIpcHandlers(mainWindow: BrowserWindow, dbPath: string): 
   });
 
   ipcMain.handle('dialog:openReaderFile', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const parent = getDialogParentWindow();
+    const opts: Electron.OpenDialogOptions = {
       properties: ['openFile'],
       title: 'Buka Berkas PDF atau EPUB dengan Reader',
       filters: [{ name: 'Dokumen PDF & EPUB', extensions: ['pdf', 'epub'] }],
-    });
+    };
+    const result = parent
+      ? await dialog.showOpenDialog(parent, opts)
+      : await dialog.showOpenDialog(opts);
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }

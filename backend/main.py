@@ -85,12 +85,45 @@ def _serialize_json_line(payload: dict) -> str:
         )
 
 
+class _SafeStreamHandler(logging.StreamHandler):
+    """StreamHandler that ignores broken/invalid stdio handles on Windows --noconsole builds."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self.stream is None or getattr(self.stream, "closed", False):
+            return
+        try:
+            super().emit(record)
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    def flush(self) -> None:
+        if self.stream is None or getattr(self.stream, "closed", False):
+            return
+        try:
+            super().flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+
+def _safe_write_stdout_line(text: str) -> bool:
+    """Write and flush a JSON-RPC line to stdout without crashing on closed/invalid Windows pipes."""
+    out = sys.stdout
+    if out is None or getattr(out, "closed", False):
+        return False
+    try:
+        out.write(text + "\n")
+        out.flush()
+        return True
+    except (BrokenPipeError, OSError, ValueError):
+        return False
+
+
 _configure_utf8_stdio()
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    stream=sys.stderr,
+    handlers=[_SafeStreamHandler(sys.stderr)] if sys.stderr is not None else [logging.NullHandler()],
 )
 
 
@@ -141,6 +174,7 @@ def handle_command(
             folder_prefix=payload.get("folder"),
             limit=int(payload.get("limit", 1000)),
             offset=int(payload.get("offset", 0)),
+            include_missing=bool(payload.get("include_missing", False)),
         )
         return ok(docs)
 
@@ -699,21 +733,45 @@ def main() -> None:
     exporter = LibraryExporter(db)
     importer = LibraryImporter(db)
 
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        req_id = None
+    try:
+        if sys.stdin is None:
+            return
+        while True:
+            try:
+                raw_line = sys.stdin.readline()
+            except (BrokenPipeError, OSError, ValueError):
+                break
+            if raw_line == "":
+                break
+            line = raw_line.strip()
+            if not line:
+                continue
+            req_id = None
+            should_exit = False
+            try:
+                request = json.loads(line)
+                if not isinstance(request, dict):
+                    raise ValueError("Payload harus berupa objek JSON.")
+                req_id = request.get("requestId")
+                if request.get("action") == "shutdown":
+                    indexer.stop_and_reset(timeout_seconds=2.0)
+                    db.checkpoint_wal("TRUNCATE")
+                    response = {"ok": True, "requestId": req_id, "data": {"shutdown": True}}
+                    should_exit = True
+                else:
+                    response = handle_command(request, db, indexer, manager, exporter, importer)
+            except Exception as exc:
+                response = {"ok": False, "requestId": req_id, "error": str(exc)}
+            if not _safe_write_stdout_line(_serialize_json_line(response)):
+                break
+            if should_exit:
+                break
+    finally:
         try:
-            request = json.loads(line)
-            if not isinstance(request, dict):
-                raise ValueError("Payload harus berupa objek JSON.")
-            req_id = request.get("requestId")
-            response = handle_command(request, db, indexer, manager, exporter, importer)
-        except Exception as exc:
-            response = {"ok": False, "requestId": req_id, "error": str(exc)}
-        sys.stdout.write(_serialize_json_line(response) + "\n")
-        sys.stdout.flush()
+            indexer.stop_and_reset(timeout_seconds=1.5)
+        except Exception:
+            pass
+        db.checkpoint_wal("TRUNCATE")
 
 
 if __name__ == "__main__":

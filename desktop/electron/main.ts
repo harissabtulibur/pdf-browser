@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
+import fs from 'fs';
 import path from 'path';
 import {
   authorizeExternalReaderFile,
@@ -10,6 +11,52 @@ import {
 
 let mainWindow: BrowserWindow | null = null;
 let pendingExternalFile: ExternalReaderFileDescriptor | null = null;
+let activeDbPath: string | null = null;
+let quitInProgress = false;
+
+function resolveAndMigrateInitialDbPath(): string {
+  const userDataPath = app.getPath('userData');
+  fs.mkdirSync(userDataPath, { recursive: true });
+  const primaryDbPath = path.join(userDataPath, 'library.db');
+
+  if (!fs.existsSync(primaryDbPath)) {
+    const candidates: string[] = [];
+    const devLegacyPath = path.join(
+      app.getPath('appData'),
+      'universal-offline-library-desktop',
+      'library.db',
+    );
+    if (devLegacyPath !== primaryDbPath) {
+      candidates.push(devLegacyPath);
+    }
+    if (app.isPackaged) {
+      candidates.push(path.join(path.dirname(app.getPath('exe')), 'library.db'));
+    }
+
+    for (const candidate of candidates) {
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const stat = fs.statSync(candidate);
+        if (!stat.isFile() || stat.size < 4096) continue;
+        fs.copyFileSync(candidate, primaryDbPath);
+        for (const suffix of ['-wal', '-shm']) {
+          if (fs.existsSync(candidate + suffix)) {
+            try {
+              fs.copyFileSync(candidate + suffix, primaryDbPath + suffix);
+            } catch {
+              // Non-fatal if sidecar cannot be copied
+            }
+          }
+        }
+        break;
+      } catch {
+        // Ignore unreadable legacy/portable candidate
+      }
+    }
+  }
+
+  return primaryDbPath;
+}
 
 function extractDocumentArg(argv: string[]): string | null {
   for (const rawArg of argv) {
@@ -43,6 +90,11 @@ if (initialArgPath) {
 }
 
 function createWindow(): void {
+  const dbPath = activeDbPath ?? resolveAndMigrateInitialDbPath();
+  activeDbPath = dbPath;
+  startPythonBackend(dbPath);
+  registerIpcHandlers(() => mainWindow, dbPath);
+
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -71,11 +123,6 @@ function createWindow(): void {
     }
     event.preventDefault();
   });
-
-  const userDataPath = app.getPath('userData');
-  const dbPath = path.join(userDataPath, 'library.db');
-  startPythonBackend(dbPath);
-  registerIpcHandlers(mainWindow, dbPath);
 
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -114,6 +161,9 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    activeDbPath = resolveAndMigrateInitialDbPath();
+    registerIpcHandlers(() => mainWindow, activeDbPath);
+
     ipcMain.handle('app:consumePendingExternalFile', async () => {
       const current = pendingExternalFile;
       pendingExternalFile = null;
@@ -128,10 +178,20 @@ if (!gotSingleInstanceLock) {
     });
   });
 
+  app.on('before-quit', (event) => {
+    if (quitInProgress) return;
+    event.preventDefault();
+    quitInProgress = true;
+    void stopPythonBackend().finally(() => {
+      app.quit();
+    });
+  });
+
   app.on('window-all-closed', () => {
-    stopPythonBackend();
     if (process.platform !== 'darwin') {
       app.quit();
+    } else {
+      void stopPythonBackend();
     }
   });
 }

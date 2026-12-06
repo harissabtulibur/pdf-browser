@@ -456,6 +456,64 @@ class Phase7UolBackupMigrationTests(unittest.TestCase):
         self.assertFalse(val_resp["data"]["includes_files"])
         self.assertTrue(val_resp["data"]["includes_ocr_and_index"])
 
+    def test_07_reopen_detects_missing_and_checkpoints_wal(self) -> None:
+        target_rel = "Arsip/Naskah_Scan.pdf"
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE documents SET is_missing = 1, indexing_status = 'MISSING' WHERE relative_path = ?",
+                (target_rel,),
+            )
+
+        self.db.checkpoint_wal("TRUNCATE")
+
+        # Reopen database fresh (simulating app close & reopen)
+        reopened_db = LibraryDatabase(self.db.db_path)
+        ver = reopened_db.initialize()
+        self.assertGreaterEqual(ver, 6)
+
+        reopened_mgr = LibraryManager(reopened_db)
+        reopened_idx = LibraryIndexer(reopened_db)
+
+        default_docs = reopened_mgr.get_documents()
+        self.assertEqual(len(default_docs), 2)
+
+        all_docs_resp = handle_command(
+            {"action": "get_documents", "include_missing": True, "requestId": 703},
+            reopened_db,
+            reopened_idx,
+            reopened_mgr,
+        )
+        self.assertTrue(all_docs_resp["ok"])
+        self.assertEqual(len(all_docs_resp["data"]), 3)
+        missing_entries = [d for d in all_docs_resp["data"] if d.get("is_missing") == 1]
+        self.assertEqual(len(missing_entries), 1)
+        self.assertEqual(missing_entries[0]["relative_path"], target_rel)
+
+    def test_08_main_handles_windows_invalid_stdio_oserror_cleanly(self) -> None:
+        import errno
+        import io
+        import main as main_mod
+
+        class FailingFlushStdout(io.StringIO):
+            def flush(self) -> None:
+                raise OSError(errno.EINVAL, "Invalid argument")
+
+        fake_stdin = io.StringIO('{"action": "ping", "requestId": 1}\n')
+        fake_stdout = FailingFlushStdout()
+        with (
+            patch.object(sys, "argv", ["main.py", "--db", str(self.db_path)]),
+            patch.object(sys, "stdin", fake_stdin),
+            patch.object(sys, "stdout", fake_stdout),
+        ):
+            main_mod.main()
+
+        # Also verify None stdin exits cleanly (PyInstaller --noconsole launched standalone)
+        with (
+            patch.object(sys, "argv", ["main.py", "--db", str(self.db_path)]),
+            patch.object(sys, "stdin", None),
+        ):
+            main_mod.main()
+
 
 if __name__ == "__main__":
     unittest.main()

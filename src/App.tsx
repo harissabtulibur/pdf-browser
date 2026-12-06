@@ -238,11 +238,15 @@ export default function App() {
           {activeNav === 'dashboard' && (
             <DashboardPage
               isDesktopMode={isDesktopMode}
+              runtimeInfo={runtimeInfo}
               desktopStats={desktopStats}
               ocrCapabilities={ocrCapabilities}
               validationReport={validationReport}
               backendError={backendError}
               onDismissBackendError={clearBackendError}
+              onRetryBackend={() => {
+                void refreshDesktopLibrary();
+              }}
               documents={documents}
               folders={folders}
               activities={activities}

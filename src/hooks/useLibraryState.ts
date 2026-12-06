@@ -302,24 +302,37 @@ export function useLibraryState() {
   const refreshDesktopLibrary = useCallback(async () => {
     if (!isDesktopMode) return;
     try {
+      let statsResult: { stats: BackendLibraryStatistics; folders: FolderNode[] } | null = null;
+      let lastCoreError: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          statsResult = await libraryBackendService.getLibraryStatistics();
+          lastCoreError = null;
+          break;
+        } catch (err) {
+          lastCoreError = err;
+          if (attempt < 2) {
+            await new Promise((resolve) => window.setTimeout(resolve, 400 * (attempt + 1)));
+          }
+        }
+      }
+
       const [
-        { stats, folders: loadedFolders },
-        loadedDocs,
-        progress,
-        cap,
-        report,
-        ocrCfg,
-        facets,
-        recentSearches,
-        loadedBookmarks,
-        loadedNotes,
-        loadedHistory,
-        lastOpened,
-        readerCfgScope,
-        rtInfo,
-      ] = await Promise.all([
-        libraryBackendService.getLibraryStatistics(),
-        libraryBackendService.getDocuments(),
+        docsRes,
+        progressRes,
+        capRes,
+        reportRes,
+        ocrCfgRes,
+        facetsRes,
+        recentSearchesRes,
+        bookmarksRes,
+        notesRes,
+        historyRes,
+        lastOpenedRes,
+        readerCfgRes,
+        rtInfoRes,
+      ] = await Promise.allSettled([
+        libraryBackendService.getDocuments({ limit: 50000, include_missing: true }),
         libraryBackendService.getIndexingProgress(),
         libraryBackendService.getOcrCapabilities(),
         libraryBackendService.getValidationReport(),
@@ -333,42 +346,95 @@ export function useLibraryState() {
         libraryBackendService.getReaderSettings(),
         libraryBackendService.getRuntimeInfo(),
       ]);
-      setDesktopStats(stats);
-      setFolders(loadedFolders);
-      setDocuments(loadedDocs);
-      setIndexingProgress(progress);
-      setOcrCapabilities(cap);
-      setDesktopValidationReport(report);
-      setDesktopAuthors(facets.authors);
-      setSearchHistory(recentSearches);
-      setBookmarks(loadedBookmarks);
-      setNotes(loadedNotes);
-      setHistory(loadedHistory);
-      setDesktopLastOpened(lastOpened);
-      setRuntimeInfo(rtInfo);
+
+      if (statsResult) {
+        setDesktopStats(statsResult.stats);
+        setFolders(statsResult.folders);
+      }
+      if (docsRes.status === 'fulfilled') {
+        setDocuments(docsRes.value);
+      }
+      if (progressRes.status === 'fulfilled') {
+        setIndexingProgress(progressRes.value);
+      }
+      if (capRes.status === 'fulfilled') {
+        setOcrCapabilities(capRes.value);
+      }
+      if (reportRes.status === 'fulfilled') {
+        setDesktopValidationReport(reportRes.value);
+      }
+      if (facetsRes.status === 'fulfilled') {
+        setDesktopAuthors(facetsRes.value.authors);
+      }
+      if (recentSearchesRes.status === 'fulfilled') {
+        setSearchHistory(recentSearchesRes.value);
+      }
+      if (bookmarksRes.status === 'fulfilled') {
+        setBookmarks(bookmarksRes.value);
+      }
+      if (notesRes.status === 'fulfilled') {
+        setNotes(notesRes.value);
+      }
+      if (historyRes.status === 'fulfilled') {
+        setHistory(historyRes.value);
+      }
+      if (lastOpenedRes.status === 'fulfilled') {
+        setDesktopLastOpened(lastOpenedRes.value);
+      }
+      if (rtInfoRes.status === 'fulfilled') {
+        setRuntimeInfo(rtInfoRes.value);
+      }
+
+      const rtInfo = rtInfoRes.status === 'fulfilled' ? rtInfoRes.value : null;
+      const ocrCfg = ocrCfgRes.status === 'fulfilled' ? ocrCfgRes.value : null;
+      const readerCfgScope = readerCfgRes.status === 'fulfilled' ? readerCfgRes.value : null;
+
       setSettingsState((prev) => ({
         ...prev,
-        libraryRootPath: stats.active_library_root || prev.libraryRootPath,
+        libraryRootPath: statsResult?.stats.active_library_root || prev.libraryRootPath,
         databasePath: rtInfo?.dbPath || prev.databasePath,
-        readerTheme: readerCfgScope.global.theme,
-        readerFontFamily: readerCfgScope.global.fontFamily,
-        readerFontSize: readerCfgScope.global.fontSize,
-        readerLineHeight: readerCfgScope.global.lineHeight,
-        readerMargin: readerCfgScope.global.pageMargin,
-        readerWidth: readerCfgScope.global.readingWidth,
-        readerMode: readerCfgScope.global.readingMode,
-        pdfViewMode: readerCfgScope.global.pdfViewMode,
-        pdfZoomMode: readerCfgScope.global.pdfZoomMode,
-        pdfZoomPercent: readerCfgScope.global.pdfZoomPercent,
-        ocrEnabled: ocrCfg.enabled,
-        ocrLanguage: ocrCfg.language,
-        ocrDpi: ocrCfg.dpi,
-        ocrParallelWorkers: ocrCfg.parallel_workers,
-        ocrAuto: ocrCfg.auto_ocr,
-        ocrRetryFailed: ocrCfg.retry_failed_ocr,
-        ocrMaxMemoryMb: ocrCfg.max_memory_mb,
+        ...(readerCfgScope
+          ? {
+              readerTheme: readerCfgScope.global.theme,
+              readerFontFamily: readerCfgScope.global.fontFamily,
+              readerFontSize: readerCfgScope.global.fontSize,
+              readerLineHeight: readerCfgScope.global.lineHeight,
+              readerMargin: readerCfgScope.global.pageMargin,
+              readerWidth: readerCfgScope.global.readingWidth,
+              readerMode: readerCfgScope.global.readingMode,
+              pdfViewMode: readerCfgScope.global.pdfViewMode,
+              pdfZoomMode: readerCfgScope.global.pdfZoomMode,
+              pdfZoomPercent: readerCfgScope.global.pdfZoomPercent,
+            }
+          : {}),
+        ...(ocrCfg
+          ? {
+              ocrEnabled: ocrCfg.enabled,
+              ocrLanguage: ocrCfg.language,
+              ocrDpi: ocrCfg.dpi,
+              ocrParallelWorkers: ocrCfg.parallel_workers,
+              ocrAuto: ocrCfg.auto_ocr,
+              ocrRetryFailed: ocrCfg.retry_failed_ocr,
+              ocrMaxMemoryMb: ocrCfg.max_memory_mb,
+            }
+          : {}),
       }));
-      setBackendError(null);
+
+      if (lastCoreError && docsRes.status === 'rejected') {
+        const msg =
+          lastCoreError instanceof Error ? lastCoreError.message : String(lastCoreError);
+        setBackendError(msg);
+      } else if (lastCoreError) {
+        setBackendError(
+          lastCoreError instanceof Error ? lastCoreError.message : String(lastCoreError),
+        );
+      } else if (docsRes.status === 'rejected') {
+        setBackendError(
+          docsRes.reason instanceof Error ? docsRes.reason.message : String(docsRes.reason),
+        );
+      } else {
+        setBackendError(null);
+      }
     } catch (err) {
       setBackendError(err instanceof Error ? err.message : String(err));
     }

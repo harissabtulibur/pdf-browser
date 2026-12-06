@@ -164,19 +164,23 @@ class MainActivity : ComponentActivity() {
 
             suspend fun refreshAllLibraryState(currentQuery: String = query) {
                 withContext(Dispatchers.IO) {
-                    val nextSummary = repository.getDashboardSummary()
-                    val nextDocs = repository.listDocuments(onlyUnindexed = false, fallbackResolver = resolveLocalPath)
-                    val nextUnindexed = repository.listDocuments(onlyUnindexed = true, fallbackResolver = resolveLocalPath)
-                    val nextFolders = repository.listFolders()
-                    val nextBookmarks = repository.listBookmarks()
-                    val nextNotes = repository.listNotes()
-                    val nextHistory = repository.listReadingHistory()
-                    val nextLang = repository.getSetting("ocr_language", "ind+eng")
-                    val nextTheme = repository.getSetting("app_theme", "system")
-                    val nextSyncReader = repository.getSetting("sync_reader_theme", "true") != "false"
-                    val nextSafUri = repository.getSetting("android_saf_tree_uri", "").ifBlank { null }
+                    val nextSummary = runCatching { repository.getDashboardSummary() }.getOrDefault(AndroidDashboardSummary())
+                    val nextDocs = runCatching {
+                        repository.listDocuments(onlyUnindexed = false, fallbackResolver = resolveLocalPath)
+                    }.getOrDefault(emptyList())
+                    val nextUnindexed = runCatching {
+                        repository.listDocuments(onlyUnindexed = true, fallbackResolver = resolveLocalPath)
+                    }.getOrDefault(emptyList())
+                    val nextFolders = runCatching { repository.listFolders() }.getOrDefault(emptyList())
+                    val nextBookmarks = runCatching { repository.listBookmarks() }.getOrDefault(emptyList())
+                    val nextNotes = runCatching { repository.listNotes() }.getOrDefault(emptyList())
+                    val nextHistory = runCatching { repository.listReadingHistory() }.getOrDefault(emptyList())
+                    val nextLang = runCatching { repository.getSetting("ocr_language", "ind+eng") }.getOrDefault("ind+eng")
+                    val nextTheme = runCatching { repository.getSetting("app_theme", "system") }.getOrDefault("system")
+                    val nextSyncReader = runCatching { repository.getSetting("sync_reader_theme", "true") != "false" }.getOrDefault(true)
+                    val nextSafUri = runCatching { repository.getSetting("android_saf_tree_uri", "").ifBlank { null } }.getOrNull()
                     val nextResults = if (currentQuery.trim().length >= 2) {
-                        repository.searchLibrary(currentQuery)
+                        runCatching { repository.searchLibrary(currentQuery) }.getOrDefault(emptyList())
                     } else {
                         emptyList()
                     }
@@ -199,17 +203,21 @@ class MainActivity : ComponentActivity() {
 
             // Startup tessdata extraction + crash recovery on IO thread so UI renders cleanly
             LaunchedEffect(Unit) {
-                val (caps, recoveryNotice) = withContext(Dispatchers.IO) {
-                    val recNotice = backupImporter.recoverFailedImportIfNeeded()
-                    val c = ocrEngine.ensureTessdataExtracted()
-                    repository.recoverInterruptedOcrJobs()
-                    Pair(c, recNotice)
+                runCatching {
+                    val (caps, recoveryNotice) = withContext(Dispatchers.IO) {
+                        val recNotice = backupImporter.recoverFailedImportIfNeeded()
+                        val c = ocrEngine.ensureTessdataExtracted()
+                        repository.recoverInterruptedOcrJobs()
+                        Pair(c, recNotice)
+                    }
+                    capabilities = caps
+                    if (!recoveryNotice.isNullOrBlank()) {
+                        statusMessage = recoveryNotice
+                    }
+                    refreshAllLibraryState()
+                }.onFailure { err ->
+                    statusMessage = "Gagal memuat database lokal: ${err.message}"
                 }
-                capabilities = caps
-                if (!recoveryNotice.isNullOrBlank()) {
-                    statusMessage = recoveryNotice
-                }
-                refreshAllLibraryState()
             }
 
             val importDocsLauncher = rememberLauncherForActivityResult(
@@ -653,6 +661,15 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (::repository.isInitialized) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                repository.checkpointWal()
             }
         }
     }

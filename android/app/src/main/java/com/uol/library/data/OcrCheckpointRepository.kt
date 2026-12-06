@@ -134,10 +134,23 @@ class OcrCheckpointRepository(
 
     fun openWritableDatabase(): SQLiteDatabase {
         val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        runCatching { db.setForeignKeyConstraintsEnabled(true) }.onFailure {
+            runCatching { db.execSQL("PRAGMA foreign_keys = ON;") }
+        }
         db.enableWriteAheadLogging()
-        db.rawQuery("PRAGMA foreign_keys = ON;", null).close()
         ensureCompatibleSchema(db)
         return db
+    }
+
+    fun checkpointWal() {
+        if (!dbFile.exists()) return
+        runCatching {
+            SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE);", null).use { cur ->
+                    cur.moveToFirst()
+                }
+            }
+        }
     }
 
     fun ensureV6OcrCheckpointSchema(db: SQLiteDatabase) {
@@ -1054,7 +1067,7 @@ class OcrCheckpointRepository(
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT f.id, f.parent_id, f.folder_name, f.relative_path,
+                SELECT f.id, f.parent_id, COALESCE(f.folder_name, ''), COALESCE(f.relative_path, ''),
                        (SELECT COUNT(*) FROM documents d WHERE d.folder_id = f.id)
                 FROM folders f
                 ORDER BY f.relative_path ASC
@@ -1066,8 +1079,8 @@ class OcrCheckpointRepository(
                         AndroidFolderItem(
                             id = cur.getLong(0),
                             parentId = if (cur.isNull(1)) null else cur.getLong(1),
-                            folderName = cur.getString(2),
-                            relativePath = cur.getString(3),
+                            folderName = cur.getString(2) ?: "",
+                            relativePath = cur.getString(3) ?: "",
                             documentCount = cur.getInt(4),
                         ),
                     )
@@ -1083,19 +1096,19 @@ class OcrCheckpointRepository(
     ): List<AndroidDocumentItem> {
         val list = mutableListOf<AndroidDocumentItem>()
         val where = if (onlyUnindexed) {
-            "WHERE d.pending_pages > 0 OR d.failed_ocr_pages > 0 OR d.indexing_status NOT IN ('COMPLETED', 'TEXT_AVAILABLE')"
+            "WHERE d.pending_pages > 0 OR d.failed_ocr_pages > 0 OR COALESCE(d.indexing_status, 'QUEUED') NOT IN ('COMPLETED', 'TEXT_AVAILABLE')"
         } else {
             ""
         }
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format,
-                       d.relative_path, COALESCE(f.relative_path, '/'),
-                       d.file_size, COALESCE(d.file_hash, ''),
-                       d.total_pages, d.extracted_pages, d.ocr_pages,
-                       d.failed_ocr_pages, d.pending_pages, d.total_sections,
-                       d.indexing_status, d.ocr_status, COALESCE(d.indexing_message, ''),
+                SELECT d.id, COALESCE(d.title, ''), COALESCE(d.author, 'Tidak Diketahui'), COALESCE(d.format, 'PDF'),
+                       COALESCE(d.relative_path, ''), COALESCE(f.relative_path, '/'),
+                       COALESCE(d.file_size, 0), COALESCE(d.file_hash, ''),
+                       COALESCE(d.total_pages, 0), COALESCE(d.extracted_pages, 0), COALESCE(d.ocr_pages, 0),
+                       COALESCE(d.failed_ocr_pages, 0), COALESCE(d.pending_pages, 0), COALESCE(d.total_sections, 0),
+                       COALESCE(d.indexing_status, 'QUEUED'), COALESCE(d.ocr_status, 'NOT_NEEDED'), COALESCE(d.indexing_message, ''),
                        COALESCE(d.is_missing, 0),
                        a.saf_doc_uri, a.local_cache_path, COALESCE(a.link_status, 'UNLINKED')
                 FROM documents d
@@ -1107,7 +1120,7 @@ class OcrCheckpointRepository(
                 null,
             ).use { cur ->
                 while (cur.moveToNext()) {
-                    val relPath = cur.getString(4)
+                    val relPath = cur.getString(4) ?: ""
                     val fileName = relPath.substringAfterLast('/').substringAfterLast('\\')
                     val safUri = cur.getString(18)
                     val localCache = cur.getString(19)
@@ -1119,31 +1132,32 @@ class OcrCheckpointRepository(
                         else -> null
                     }
                     val missingFlag = cur.getInt(17) == 1 || resolved == null
+                    val rawLinkStatus = cur.getString(20) ?: "UNLINKED"
                     val linkStatus = if (resolved != null) {
-                        if (cur.getString(20) == "UNLINKED") "LINKED" else cur.getString(20)
+                        if (rawLinkStatus == "UNLINKED") "LINKED" else rawLinkStatus
                     } else {
                         "MISSING"
                     }
                     list.add(
                         AndroidDocumentItem(
                             id = cur.getLong(0),
-                            title = cur.getString(1),
-                            author = cur.getString(2),
-                            format = cur.getString(3),
+                            title = (cur.getString(1) ?: "").ifBlank { fileName.ifBlank { "Dokumen" } },
+                            author = (cur.getString(2) ?: "").ifBlank { "Tidak Diketahui" },
+                            format = (cur.getString(3) ?: "PDF").ifBlank { "PDF" },
                             fileName = fileName,
                             relativePath = relPath,
-                            folderPath = cur.getString(5),
+                            folderPath = cur.getString(5) ?: "/",
                             fileSize = cur.getLong(6),
-                            fileHash = cur.getString(7),
+                            fileHash = cur.getString(7) ?: "",
                             totalPages = cur.getInt(8),
                             extractedPages = cur.getInt(9),
                             ocrPages = cur.getInt(10),
                             failedOcrPages = cur.getInt(11),
                             pendingPages = cur.getInt(12),
                             totalSections = cur.getInt(13),
-                            indexingStatus = cur.getString(14),
-                            ocrStatus = cur.getString(15),
-                            indexingMessage = cur.getString(16),
+                            indexingStatus = cur.getString(14) ?: "QUEUED",
+                            ocrStatus = cur.getString(15) ?: "NOT_NEEDED",
+                            indexingMessage = cur.getString(16) ?: "",
                             isMissing = missingFlag,
                             resolvedSourcePathOrUri = resolved,
                             linkStatus = linkStatus,
@@ -1177,8 +1191,8 @@ class OcrCheckpointRepository(
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT b.id, b.document_id, d.title, d.format, d.relative_path,
-                       COALESCE(b.page_number, 1), b.section_identifier, b.label, b.created_at
+                SELECT b.id, b.document_id, COALESCE(d.title, ''), COALESCE(d.format, 'PDF'), COALESCE(d.relative_path, ''),
+                       COALESCE(b.page_number, 1), b.section_identifier, COALESCE(b.label, 'Penanda Halaman'), COALESCE(b.created_at, '')
                 FROM bookmarks b
                 JOIN documents d ON d.id = b.document_id
                 ORDER BY b.id DESC
@@ -1190,13 +1204,13 @@ class OcrCheckpointRepository(
                         AndroidBookmarkItem(
                             id = cur.getLong(0),
                             documentId = cur.getLong(1),
-                            documentTitle = cur.getString(2),
-                            format = cur.getString(3),
-                            relativePath = cur.getString(4),
+                            documentTitle = cur.getString(2) ?: "",
+                            format = cur.getString(3) ?: "PDF",
+                            relativePath = cur.getString(4) ?: "",
                             pageNumber = cur.getInt(5),
                             sectionIdentifier = cur.getString(6),
-                            label = cur.getString(7),
-                            createdAt = cur.getString(8),
+                            label = cur.getString(7) ?: "Penanda Halaman",
+                            createdAt = cur.getString(8) ?: "",
                         ),
                     )
                 }
@@ -1235,9 +1249,9 @@ class OcrCheckpointRepository(
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT n.id, n.document_id, d.title, d.format, d.relative_path,
+                SELECT n.id, n.document_id, COALESCE(d.title, ''), COALESCE(d.format, 'PDF'), COALESCE(d.relative_path, ''),
                        COALESCE(n.page_number, 1), n.section_identifier,
-                       n.note_text, COALESCE(n.quoted_text, ''), n.created_at
+                       COALESCE(n.note_text, ''), COALESCE(n.quoted_text, ''), COALESCE(n.created_at, '')
                 FROM notes n
                 JOIN documents d ON d.id = n.document_id
                 ORDER BY n.id DESC
@@ -1249,14 +1263,14 @@ class OcrCheckpointRepository(
                         AndroidNoteItem(
                             id = cur.getLong(0),
                             documentId = cur.getLong(1),
-                            documentTitle = cur.getString(2),
-                            format = cur.getString(3),
-                            relativePath = cur.getString(4),
+                            documentTitle = cur.getString(2) ?: "",
+                            format = cur.getString(3) ?: "PDF",
+                            relativePath = cur.getString(4) ?: "",
                             pageNumber = cur.getInt(5),
                             sectionIdentifier = cur.getString(6),
-                            noteText = cur.getString(7),
-                            quotedText = cur.getString(8),
-                            createdAt = cur.getString(9),
+                            noteText = cur.getString(7) ?: "",
+                            quotedText = cur.getString(8) ?: "",
+                            createdAt = cur.getString(9) ?: "",
                         ),
                     )
                 }
@@ -1327,13 +1341,13 @@ class OcrCheckpointRepository(
         openWritableDatabase().use { db ->
             db.rawQuery(
                 """
-                SELECT h.id, h.document_id, d.title, d.format, d.relative_path,
+                SELECT h.id, h.document_id, COALESCE(d.title, ''), COALESCE(d.format, 'PDF'), COALESCE(d.relative_path, ''),
                        COALESCE(h.last_page, 1), h.last_section_identifier, h.last_chapter_title,
-                       CASE WHEN d.format = 'EPUB' AND d.total_sections > 0 THEN d.total_sections ELSE d.total_pages END,
-                       h.progress_percent, h.last_opened_at
+                       CASE WHEN d.format = 'EPUB' AND COALESCE(d.total_sections, 0) > 0 THEN d.total_sections ELSE COALESCE(d.total_pages, 0) END,
+                       COALESCE(h.progress_percent, 0.0), COALESCE(h.last_opened_at, '')
                 FROM reading_history h
                 JOIN documents d ON d.id = h.document_id
-                ORDER BY h.last_opened_at DESC, h.id DESC
+                ORDER BY COALESCE(h.last_opened_at, '') DESC, h.id DESC
                 """.trimIndent(),
                 null,
             ).use { cur ->
@@ -1342,15 +1356,15 @@ class OcrCheckpointRepository(
                         AndroidReadingHistoryItem(
                             id = cur.getLong(0),
                             documentId = cur.getLong(1),
-                            documentTitle = cur.getString(2),
-                            format = cur.getString(3),
-                            relativePath = cur.getString(4),
+                            documentTitle = cur.getString(2) ?: "",
+                            format = cur.getString(3) ?: "PDF",
+                            relativePath = cur.getString(4) ?: "",
                             lastPage = cur.getInt(5),
                             lastSectionIdentifier = cur.getString(6),
                             lastChapterTitle = cur.getString(7),
                             totalPages = cur.getInt(8),
                             progressPercent = cur.getDouble(9),
-                            lastReadAt = cur.getString(10),
+                            lastReadAt = cur.getString(10) ?: "",
                         ),
                     )
                 }
@@ -1362,7 +1376,7 @@ class OcrCheckpointRepository(
     fun getSetting(key: String, defaultValue: String): String {
         openWritableDatabase().use { db ->
             db.rawQuery("SELECT value FROM settings WHERE key = ?", arrayOf(key)).use { cur ->
-                if (cur.moveToFirst()) return cur.getString(0)
+                if (cur.moveToFirst()) return cur.getString(0) ?: defaultValue
             }
         }
         return defaultValue

@@ -74,8 +74,11 @@ class LibraryManager:
         folder_prefix: str | None = None,
         limit: int = 1000,
         offset: int = 0,
+        include_missing: bool = False,
     ) -> list[dict[str, Any]]:
-        where = ["d.is_missing = 0"]
+        where: list[str] = []
+        if not include_missing and status_filter != "MISSING":
+            where.append("d.is_missing = 0")
         args: list[Any] = []
         if format_filter in ("PDF", "EPUB"):
             where.append("d.format = ?")
@@ -87,6 +90,7 @@ class LibraryManager:
             where.append("f.relative_path LIKE ?")
             args.append(f"{folder_prefix}%")
 
+        where_clause = f"WHERE {' AND '.join(where)}" if where else ""
         sql = f"""
             SELECT
                 d.id, d.folder_id, COALESCE(f.relative_path, '') AS folder_path,
@@ -97,10 +101,10 @@ class LibraryManager:
                 d.total_sections, d.indexing_status, d.job_status, d.ocr_status,
                 d.needs_review, d.last_attempt_at,
                 COALESCE(d.indexing_message, '') AS indexing_message,
-                d.is_duplicate, d.duplicate_of_path, d.indexed_at, d.modified_at
+                d.is_duplicate, d.duplicate_of_path, d.is_missing, d.indexed_at, d.modified_at
             FROM documents d
             LEFT JOIN folders f ON f.id = d.folder_id
-            WHERE {' AND '.join(where)}
+            {where_clause}
             ORDER BY d.title ASC
             LIMIT ? OFFSET ?
         """

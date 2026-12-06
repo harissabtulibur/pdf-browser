@@ -20,6 +20,7 @@ import { formatBytes, formatDateTimeId, isDocumentIndexed } from '../services/fo
 import { BackendLibraryStatistics } from '../services/libraryBackendService';
 import {
   ActivityEvent,
+  DesktopRuntimeInfo,
   FolderNode,
   IndexingProgressSnapshot,
   LibraryDocument,
@@ -32,11 +33,13 @@ import {
 
 interface DashboardPageProps {
   isDesktopMode: boolean;
+  runtimeInfo?: DesktopRuntimeInfo | null;
   desktopStats: BackendLibraryStatistics | null;
   ocrCapabilities: OcrCapabilities;
   validationReport: ValidationReport;
   backendError: string | null;
   onDismissBackendError: () => void;
+  onRetryBackend?: () => void;
   documents: LibraryDocument[];
   folders: FolderNode[];
   activities: ActivityEvent[];
@@ -59,11 +62,13 @@ interface DashboardPageProps {
 
 export function DashboardPage({
   isDesktopMode,
+  runtimeInfo,
   desktopStats,
   ocrCapabilities,
   validationReport,
   backendError,
   onDismissBackendError,
+  onRetryBackend,
   documents,
   folders,
   activities,
@@ -134,6 +139,10 @@ export function DashboardPage({
     isDesktopMode && desktopStats
       ? desktopStats.total_size_bytes
       : documents.reduce((acc, d) => acc + d.fileSizeBytes, 0);
+  const missingDocs =
+    isDesktopMode && desktopStats
+      ? (desktopStats.missing_documents ?? validationReport.missing_documents)
+      : validationReport.missing_documents;
   const dbBytes =
     isDesktopMode && desktopStats
       ? desktopStats.database_size_bytes
@@ -218,13 +227,56 @@ export function DashboardPage({
               <p className="mt-0.5 leading-relaxed">{backendError}</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onDismissBackendError}
-            className="shrink-0 font-medium underline underline-offset-4"
-          >
-            Tutup
-          </button>
+          <div className="flex shrink-0 items-center gap-3">
+            {onRetryBackend && (
+              <button
+                type="button"
+                onClick={onRetryBackend}
+                className="rounded-md border border-rose-300 bg-white px-2.5 py-1 font-medium text-rose-900 hover:bg-rose-100 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-200"
+              >
+                Muat Ulang DB
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onDismissBackendError}
+              className="font-medium underline underline-offset-4"
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isDesktopMode && missingDocs > 0 && (
+        <div className="rounded-lg border border-sky-200 bg-sky-50 p-4 text-xs text-sky-950 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div className="space-y-1">
+              <div className="font-semibold">
+                Database Terdeteksi: {missingDocs.toLocaleString('id-ID')} dokumen berstatus file fisik hilang / belum ditautkan
+              </div>
+              <p className="leading-relaxed">
+                Indeks teks, hasil OCR, bookmark, dan catatan di <code className="font-mono-data">library.db</code> tetap aman
+                {totalDocs === 0 ? ' (metrik dokumen aktif di atas 0 karena folder sumber asli belum ditemukan/ditautkan)' : ''}.
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('semua-dokumen')}
+                className="rounded-md border border-sky-300 bg-white px-3 py-1.5 font-medium text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-200"
+              >
+                Lihat Semua Dokumen
+              </button>
+              <button
+                type="button"
+                onClick={onSelectDesktopFolder}
+                className="rounded-md bg-sky-900 px-3 py-1.5 font-medium text-white hover:bg-sky-800 dark:bg-sky-200 dark:text-slate-950"
+              >
+                Tautkan Folder Koleksi
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -243,6 +295,11 @@ export function DashboardPage({
             Seluruh indeks teks, hasil OCR offline, dan metadata disimpan lokal di{' '}
             <code className="font-mono-data">library.db</code> tanpa koneksi internet atau layanan cloud.
           </p>
+          {isDesktopMode && runtimeInfo?.dbPath && (
+            <p className="mt-1 break-all font-mono-data text-[11px] text-slate-500 dark:text-slate-400">
+              DB aktif: {runtimeInfo.dbPath}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
