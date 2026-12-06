@@ -517,6 +517,8 @@ class LibraryDatabase:
         src_conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         dest_conn = sqlite3.connect(str(dest), timeout=30.0)
         try:
+            dest_conn.execute("PRAGMA synchronous = OFF;")
+            dest_conn.execute("PRAGMA temp_store = MEMORY;")
             src_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
             src_conn.backup(dest_conn)
             dest_conn.commit()

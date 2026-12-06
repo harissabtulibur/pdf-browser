@@ -97,13 +97,14 @@ def _write_file_to_zip_streaming(
     src_file: Path,
     arcname: str,
     *,
+    compress_type: int = zipfile.ZIP_DEFLATED,
     cancel_check: Callable[[], bool] | None = None,
     on_bytes: Callable[[int], None] | None = None,
 ) -> tuple[str, int]:
     """Stream a file from disk into a ZipFile archive in bounded chunks with SHA-256 verification."""
     stat = src_file.stat()
     zinfo = zipfile.ZipInfo.from_file(src_file, arcname=arcname)
-    zinfo.compress_type = zipfile.ZIP_DEFLATED
+    zinfo.compress_type = compress_type
     digest = hashlib.sha256()
     written = 0
     with src_file.open("rb") as src_h, zf.open(zinfo, mode="w") as zip_entry:
@@ -129,14 +130,25 @@ def _prepare_portable_snapshot_db(
     folder_prefix: str,
     *,
     export_scope: str = "full",
+    cancel_check: Callable[[], bool] | None = None,
+    step_callback: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Create a standalone WAL-free portable library.db with optional folder pruning, scope trimming, and FTS5 check."""
+    if cancel_check and cancel_check():
+        raise ExportCancelledError("Proses ekspor dibatalkan.")
+    if step_callback:
+        step_callback("Menyalin snapshot library.db...")
     source_db.backup_to(dest_db_path, journal_mode="DELETE")
+
+    if cancel_check and cancel_check():
+        raise ExportCancelledError("Proses ekspor dibatalkan.")
 
     conn = sqlite3.connect(str(dest_db_path), timeout=30.0)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA synchronous = OFF;")
+        conn.execute("PRAGMA temp_store = MEMORY;")
 
         # Strip Windows-specific absolute active_library_root so destination device resolves via relative paths
         conn.execute(
@@ -147,7 +159,11 @@ def _prepare_portable_snapshot_db(
             """
         )
 
+        did_prune = False
         if folder_prefix and exported_doc_ids is not None:
+            did_prune = True
+            if step_callback:
+                step_callback("Menyesuaikan cakupan folder di database...")
             if exported_doc_ids:
                 placeholders = ",".join("?" for _ in exported_doc_ids)
                 conn.execute(
@@ -189,12 +205,42 @@ def _prepare_portable_snapshot_db(
         # Scope 1 ("db_only"): keep database, document metadata, folders, chapters, bookmarks, notes, history, settings;
         # strip heavy full-text chunks & raw OCR/extracted page text to minimize size while keeping indexing statuses.
         if export_scope == "db_only":
+            did_prune = True
+            if step_callback:
+                step_callback("Meringkas teks indeks untuk cakupan db_only...")
             conn.execute("DELETE FROM content_chunks;")
             conn.execute("UPDATE pages SET extracted_text = '', ocr_text = '';")
 
-        # Rebuild FTS5 indexes cleanly so snapshots are guaranteed in-sync & Android-ready
-        conn.execute("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES('rebuild');")
-        conn.execute("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES('rebuild');")
+        if cancel_check and cancel_check():
+            raise ExportCancelledError("Proses ekspor dibatalkan.")
+
+        # Rebuild FTS5 indexes only if modified or out-of-sync (avoids minutes of redundant rebuild on huge DBs)
+        if step_callback:
+            step_callback("Memverifikasi indeks pencarian FTS5...")
+        needs_fts_rebuild = did_prune
+        if not needs_fts_rebuild:
+            try:
+                chunk_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM content_chunks").fetchone()["c"])
+                doc_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM documents").fetchone()["c"])
+                fts_cnt = int(
+                    conn.execute("SELECT COUNT(*) AS c FROM content_chunks_fts_docsize").fetchone()["c"]
+                )
+                meta_fts_cnt = int(
+                    conn.execute("SELECT COUNT(*) AS c FROM documents_metadata_fts_docsize").fetchone()["c"]
+                )
+                if chunk_cnt != fts_cnt or doc_cnt != meta_fts_cnt:
+                    needs_fts_rebuild = True
+                else:
+                    conn.execute("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES('integrity-check');")
+                    conn.execute("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES('integrity-check');")
+            except sqlite3.Error:
+                needs_fts_rebuild = True
+
+        if needs_fts_rebuild:
+            if step_callback:
+                step_callback("Membangun ulang indeks FTS5...")
+            conn.execute("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES('rebuild');")
+            conn.execute("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES('rebuild');")
 
         content_fts_count = int(
             conn.execute("SELECT COUNT(*) AS c FROM content_chunks_fts").fetchone()["c"]
@@ -233,7 +279,12 @@ def _prepare_portable_snapshot_db(
 
         conn.commit()
         conn.execute("PRAGMA journal_mode = DELETE;")
-        conn.execute("VACUUM;")
+        freelist_row = conn.execute("PRAGMA freelist_count;").fetchone()
+        freelist_pages = int(freelist_row[0]) if freelist_row else 0
+        if did_prune or freelist_pages > 256:
+            if step_callback:
+                step_callback("Memadatkan snapshot database (VACUUM)...")
+            conn.execute("VACUUM;")
         conn.commit()
 
         return {
@@ -502,8 +553,15 @@ def export_library_package(
         missing_source_files=list(missing_sources),
     )
 
-    def emit() -> None:
-        prog.elapsed_seconds = round(time.monotonic() - started, 2)
+    last_emit_ts = 0.0
+
+    def emit(force: bool = True) -> None:
+        nonlocal last_emit_ts
+        now = time.monotonic()
+        if not force and (now - last_emit_ts) < 0.25:
+            return
+        last_emit_ts = now
+        prog.elapsed_seconds = round(now - started, 2)
         if prog.total_bytes > 0:
             prog.progress_percent = min(99, round((prog.bytes_written / prog.total_bytes) * 100))
         elif prog.total_files > 0:
@@ -513,7 +571,11 @@ def export_library_package(
         if progress_callback:
             progress_callback(prog)
 
-    emit()
+    def update_step(step_label: str) -> None:
+        prog.current_file = step_label
+        emit(force=True)
+
+    emit(force=True)
 
     # Archive export path (.zip or .uolbackup)
     if fmt in ("zip", "uolbackup"):
@@ -543,38 +605,52 @@ def export_library_package(
                 exported_ids,
                 norm_prefix,
                 export_scope=scope,
+                cancel_check=cancel_check,
+                step_callback=update_step,
             )
+            update_step("Menghitung SHA-256 database...")
             db_sha256 = compute_sha256(staged_db)
             db_size = staged_db.stat().st_size
 
             prog.phase = "packaging_zip"
-            emit()
+            prog.current_file = "library.db"
+            emit(force=True)
 
             manifest_entries: list[dict[str, Any]] = []
             with zipfile.ZipFile(
                 temp_zip_path,
                 mode="w",
                 compression=zipfile.ZIP_DEFLATED,
-                compresslevel=6,
+                compresslevel=1,
                 allowZip64=True,
             ) as zf:
                 for sub_dir in ("documents", "images", "thumbnails"):
                     zf.writestr(f"{ARCHIVE_ROOT_NAME}/{sub_dir}/", b"")
 
-                zf.write(staged_db, arcname=f"{ARCHIVE_ROOT_NAME}/library.db")
+                _write_file_to_zip_streaming(
+                    zf,
+                    staged_db,
+                    f"{ARCHIVE_ROOT_NAME}/library.db",
+                    compress_type=zipfile.ZIP_DEFLATED,
+                    cancel_check=cancel_check,
+                    on_bytes=lambda _d: emit(force=False),
+                )
 
                 for row, src_file, rel_posix, fsize in valid_sources:
                     prog.current_file = rel_posix
-                    emit()
+                    emit(force=True)
 
                     if includes_files and src_file is not None:
                         def on_bytes(delta: int) -> None:
                             prog.bytes_written += delta
+                            emit(force=False)
 
+                        # PDF & EPUB are already zlib-compressed containers; storing avoids CPU bottleneck on multi-GB libraries
                         actual_hash, actual_size = _write_file_to_zip_streaming(
                             zf,
                             src_file,
                             f"{ARCHIVE_ROOT_NAME}/documents/{rel_posix}",
+                            compress_type=zipfile.ZIP_STORED,
                             cancel_check=cancel_check,
                             on_bytes=on_bytes,
                         )
@@ -599,7 +675,7 @@ def export_library_package(
                         )
 
                     prog.processed_files += 1
-                    emit()
+                    emit(force=True)
 
                 exported_at = datetime.now(timezone.utc).isoformat()
                 header_doc, library_info, manifest = _build_metadata_documents(
@@ -679,24 +755,29 @@ def export_library_package(
             exported_ids,
             norm_prefix,
             export_scope=scope,
+            cancel_check=cancel_check,
+            step_callback=update_step,
         )
+        update_step("Menghitung SHA-256 database...")
         db_sha256 = compute_sha256(staged_db)
         db_size = staged_db.stat().st_size
 
         prog.phase = "copying"
-        emit()
+        prog.current_file = ""
+        emit(force=True)
 
         manifest_entries = []
         docs_dir = staging_package_dir / "documents"
         for row, src_file, rel_posix, fsize in valid_sources:
             prog.current_file = rel_posix
-            emit()
+            emit(force=True)
 
             if includes_files and src_file is not None:
                 dest_file = docs_dir / Path(rel_posix)
 
                 def on_bytes(delta: int) -> None:
                     prog.bytes_written += delta
+                    emit(force=False)
 
                 actual_hash, actual_size = _copy_file_streaming_with_hash(
                     src_file,
@@ -725,7 +806,7 @@ def export_library_package(
                 )
 
             prog.processed_files += 1
-            emit()
+            emit(force=True)
 
         exported_at = datetime.now(timezone.utc).isoformat()
         header_doc, library_info, manifest = _build_metadata_documents(

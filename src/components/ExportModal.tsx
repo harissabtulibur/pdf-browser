@@ -445,7 +445,7 @@ export function ExportModal({
         {progress && progress.state !== 'idle' && (
           <div className="mt-4 space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-slate-800 dark:text-slate-200">
+              <span className="min-w-0 truncate font-medium text-slate-800 dark:text-slate-200">
                 {progress.state === 'running'
                   ? `Mengekspor (${progress.phase}): ${progress.currentFile || 'Menyiapkan database...'}`
                   : progress.state === 'completed'
@@ -454,10 +454,18 @@ export function ExportModal({
                       ? 'Ekspor Dibatalkan'
                       : 'Ekspor Gagal'}
               </span>
-              <span className="font-mono-data font-semibold text-slate-900 dark:text-slate-100">
+              <span className="shrink-0 font-mono-data font-semibold text-slate-900 dark:text-slate-100">
                 {progress.processedFiles}/{progress.totalFiles} ({progress.progressPercent}%)
               </span>
             </div>
+            {progress.totalBytes > 0 && (
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="font-mono-data">
+                  {formatBytes(progress.bytesWritten)} / {formatBytes(progress.totalBytes)}
+                </span>
+                <span className="font-mono-data">{Math.round(progress.elapsedSeconds)} dtk</span>
+              </div>
+            )}
             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
               <div
                 className={`h-full transition-all duration-200 ${
