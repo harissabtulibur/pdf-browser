@@ -1,8 +1,52 @@
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+fun runGitCommand(vararg args: String): String {
+    return try {
+        val process = ProcessBuilder(listOf("git") + args.toList())
+            .directory(rootProject.projectDir.parentFile)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText().trim()
+        if (process.waitFor() == 0) output else ""
+    } catch (_: Exception) {
+        ""
+    }
+}
+
+fun escapeBuildConfig(raw: String): String {
+    return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+val gitCommitCount = runGitCommand("rev-list", "--count", "HEAD").toIntOrNull() ?: 0
+val gitShortSha = runGitCommand("rev-parse", "--short=7", "HEAD").ifEmpty { "local" }
+
+val resolvedVersionCode: Int =
+    System.getenv("ANDROID_VERSION_CODE")?.trim()?.toIntOrNull()
+        ?: (project.findProperty("androidVersionCode") as? String)?.trim()?.toIntOrNull()
+        ?: if (gitCommitCount > 0) 100 + gitCommitCount else 108
+
+val resolvedVersionName: String =
+    System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: (project.findProperty("androidVersionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: if (gitCommitCount > 0) "1.8.$gitCommitCount-$gitShortSha" else "1.8.0"
+
+val resolvedGitRevision: String =
+    System.getenv("ANDROID_GIT_REVISION")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: gitShortSha
+
+val resolvedBuildTimestamp: String =
+    System.getenv("ANDROID_BUILD_TIMESTAMP")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'")
+            .withZone(ZoneOffset.UTC)
+            .format(Instant.now())
 
 android {
     namespace = "com.uol.library"
@@ -12,8 +56,13 @@ android {
         applicationId = "com.uol.library"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.7.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
+
+        buildConfigField("String", "APP_AUTHOR", "\"harissabtulibur\"")
+        buildConfigField("String", "APP_AUTHOR_EMAIL", "\"harissabtulibur@gmail.com\"")
+        buildConfigField("String", "GIT_REVISION", "\"${escapeBuildConfig(resolvedGitRevision)}\"")
+        buildConfigField("String", "BUILD_TIMESTAMP_UTC", "\"${escapeBuildConfig(resolvedBuildTimestamp)}\"")
     }
 
     val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
@@ -62,6 +111,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     androidResources {

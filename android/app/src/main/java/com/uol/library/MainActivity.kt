@@ -1,11 +1,16 @@
 package com.uol.library
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -14,6 +19,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,6 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import androidx.documentfile.provider.DocumentFile
 import com.uol.library.data.AndroidBookmarkItem
@@ -176,6 +185,25 @@ class MainActivity : ComponentActivity() {
             var relinkReport by remember { mutableStateOf<SafRelinkReport?>(null) }
             var searchJob by remember { mutableStateOf<Job?>(null) }
 
+            var hasStorageAccess by remember { mutableStateOf(hasRequiredStoragePermission()) }
+            var showPermissionPopup by remember { mutableStateOf(!hasRequiredStoragePermission()) }
+
+            DisposableEffect(Unit) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        val granted = hasRequiredStoragePermission()
+                        hasStorageAccess = granted
+                        if (granted) {
+                            showPermissionPopup = false
+                        }
+                    }
+                }
+                this@MainActivity.lifecycle.addObserver(observer)
+                onDispose {
+                    this@MainActivity.lifecycle.removeObserver(observer)
+                }
+            }
+
             val ocrProgress by ocrEngine.progress.collectAsState()
 
             val systemDark = isSystemInDarkTheme()
@@ -280,6 +308,39 @@ class MainActivity : ComponentActivity() {
                     refreshAllLibraryState()
                 }.onFailure { err ->
                     statusMessage = "Gagal memuat database lokal: ${err.message}"
+                }
+            }
+
+            var legacyPermissionPromptTried by remember { mutableStateOf(false) }
+
+            val requestLegacyStorageLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions(),
+            ) { results ->
+                val granted = results.values.any { it } || hasRequiredStoragePermission()
+                hasStorageAccess = granted
+                if (granted) {
+                    showPermissionPopup = false
+                    statusMessage = "Izin akses penyimpanan diberikan."
+                } else {
+                    legacyPermissionPromptTried = true
+                    showPermissionPopup = true
+                    statusMessage = "Izin penyimpanan belum diberikan. Mengarahkan ke Pengaturan Izin Android..."
+                    openAppDetailsPermissionSettings()
+                }
+            }
+
+            val triggerPermissionGrantOrSettings: () -> Unit = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    openStoragePermissionSettings()
+                } else if (!hasRequiredStoragePermission() && !legacyPermissionPromptTried) {
+                    requestLegacyStorageLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        ),
+                    )
+                } else {
+                    openAppDetailsPermissionSettings()
                 }
             }
 
@@ -1242,10 +1303,64 @@ class MainActivity : ComponentActivity() {
                                 refreshAllLibraryState()
                             }
                         },
+                        hasStoragePermission = hasStorageAccess,
+                        showStoragePermissionPopup = showPermissionPopup,
+                        onShowStoragePermissionPopup = { showPermissionPopup = true },
+                        onDismissStoragePermissionPopup = { showPermissionPopup = false },
+                        onGrantStoragePermission = triggerPermissionGrantOrSettings,
+                        onOpenStoragePermissionSettings = { openStoragePermissionSettings() },
+                        onOpenAppPermissionSettings = { openAppDetailsPermissionSettings() },
                     )
                 }
             }
         }
+    }
+
+    private fun hasRequiredStoragePermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun openStoragePermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appAllFilesIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val launched = runCatching {
+                startActivity(appAllFilesIntent)
+                true
+            }.getOrDefault(false)
+            if (launched) return
+
+            val generalAllFilesIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val launchedGeneral = runCatching {
+                startActivity(generalAllFilesIntent)
+                true
+            }.getOrDefault(false)
+            if (launchedGeneral) return
+        }
+        openAppDetailsPermissionSettings()
+    }
+
+    private fun openAppDetailsPermissionSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(intent) }
     }
 
     override fun onTrimMemory(level: Int) {

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left open book page -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M24,33 C24,30.8 25.8,29 28,29 L52,32 L52,75 L28,72 C25.8,72 24,70.2 24,68 Z" />
+    <!-- Right open book page -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M84,33 C84,30.8 82.2,29 80,29 L56,32 L56,75 L80,72 C82.2,72 84,70.2 84,68 Z" />
+    <!-- Book center spine -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M52,31.5 L56,31.5 L56,76.5 L52,76.5 Z" />
+    <!-- Text lines on left page -->
+    <path
+        android:fillColor="#64748B"
+        android:pathData="M30,41 L47,42.5 L47,45 L30,43.5 Z" />
+    <path
+        android:fillColor="#64748B"
+        android:pathData="M30,49 L47,50.5 L47,53 L30,51.5 Z" />
+    <path
+        android:fillColor="#64748B"
+        android:pathData="M30,57 L44,58.2 L44,60.7 L30,59.5 Z" />
+    <!-- Text lines on right page -->
+    <path
+        android:fillColor="#64748B"
+        android:pathData="M61,42.5 L78,41 L78,43.5 L61,45 Z" />
+    <path
+        android:fillColor="#64748B"
+        android:pathData="M61,50.5 L78,49 L78,51.5 L61,53 Z" />
+    <!-- Search lens badge (offline FTS5 search accent) -->
+    <path
+        android:fillColor="#0EA5E9"
+        android:pathData="M71,67m-11,0a11,11 0,1 1,22 0a11,11 0,1 1,-22 0" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M71,67m-6.5,0a6.5,6.5 0,1 1,13 0a6.5,6.5 0,1 1,-13 0" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M77.5,73.5 L84.5,80.5 L81.5,83.5 L74.5,76.5 Z" />
+    <!-- Amber bookmark ribbon -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M36,27 L43,27 L43,39 L39.5,36 L36,39 Z" />
+</vector>

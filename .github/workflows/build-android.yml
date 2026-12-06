@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -27,13 +29,40 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Configure optional Android Release Keystore from CI Secrets
+      - name: Compute monotonic Android versionCode & revision versionName
+        shell: bash
+        run: |
+          set -euo pipefail
+          COMMIT_COUNT=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+          SHORT_SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo "local")
+          # Monotonic minute-based versionCode (> 900000, strictly above legacy 7 and < 2.1e9)
+          VERSION_CODE=$(( $(date -u +%s) / 60 - 29000000 ))
+          if [ "$VERSION_CODE" -le 100 ]; then
+            VERSION_CODE=$(( 1000 + COMMIT_COUNT ))
+          fi
+
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            BASE_VER="${GITHUB_REF_NAME#v}"
+            VERSION_NAME="${BASE_VER}-r${COMMIT_COUNT}.${SHORT_SHA}"
+          else
+            VERSION_NAME="1.8.${COMMIT_COUNT}-${SHORT_SHA}"
+          fi
+
+          BUILD_TS=$(date -u +"%Y-%m-%d %H:%M UTC")
+          echo "ANDROID_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "ANDROID_GIT_REVISION=${SHORT_SHA}" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TIMESTAMP=${BUILD_TS}" >> "$GITHUB_ENV"
+          echo "Version resolved -> versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, rev=${SHORT_SHA}"
+
+      - name: Configure Android Release Keystore (Secrets or Persistent CI Keystore)
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS_NAME: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SIGNING_SALT: ${{ secrets.ANDROID_CI_SIGNING_SALT }}
         run: |
           set -euo pipefail
           if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEYSTORE_PASS:-}" ] && [ -n "${KEY_ALIAS_NAME:-}" ] && [ -n "${KEY_PASS:-}" ]; then
@@ -43,11 +72,142 @@ jobs:
             echo "ANDROID_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=${KEY_ALIAS_NAME}" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
-            echo "ANDROID_RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+            echo "ANDROID_RELEASE_SIGNED=SIGNED (GitHub Secrets)" >> "$GITHUB_ENV"
             echo "Release keystore configured from GitHub Secrets."
           else
-            echo "ANDROID_RELEASE_SIGNED=false" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_* secrets not set; release build will emit app-release-unsigned.apk cleanly without debug signing keys."
+            # Generate a deterministic ECDSA P-256 certificate & keypair so every CI Release APK
+            # is validly signed (installable) and preserves the exact same certificate fingerprint
+            # across revisions (allows in-place APK updates without uninstalling).
+            EPHEMERAL_PASS=$(openssl rand -hex 24)
+            KS_FILE="${RUNNER_TEMP}/uol-release.p12"
+            KEY_PEM="${RUNNER_TEMP}/uol-key.pem"
+            CERT_PEM="${RUNNER_TEMP}/uol-cert.pem"
+
+            REPO_SEED="${GITHUB_REPOSITORY:-harissabtulibur/pdf-browser}|${SIGNING_SALT:-uol-ci-release-v1}"
+            REPO_SEED="$REPO_SEED" KEY_PEM="$KEY_PEM" CERT_PEM="$CERT_PEM" python3 - <<'PY'
+          import base64, hashlib, hmac, os
+
+          P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+          A = P - 3
+          N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+          Gx = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
+          Gy = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
+
+          def inv(x, m): return pow(x, -1, m)
+          def add(p, q):
+              if p is None: return q
+              if q is None: return p
+              x1, y1 = p; x2, y2 = q
+              if x1 == x2:
+                  if (y1 + y2) % P == 0: return None
+                  lam = ((3 * x1 * x1 + A) * inv(2 * y1, P)) % P
+              else:
+                  lam = ((y2 - y1) * inv((x2 - x1) % P, P)) % P
+              x3 = (lam * lam - x1 - x2) % P
+              y3 = (lam * (x1 - x3) - y1) % P
+              return (x3, y3)
+
+          def mul(k, p):
+              r = None; q = p
+              while k:
+                  if k & 1: r = add(r, q)
+                  q = add(q, q)
+                  k >>= 1
+              return r
+
+          def der_len(n):
+              if n < 0x80: return bytes([n])
+              b = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+              return bytes([0x80 | len(b)]) + b
+          def der_tlv(tag, val): return bytes([tag]) + der_len(len(val)) + val
+          def der_seq(*items): return der_tlv(0x30, b''.join(items))
+          def der_set(*items): return der_tlv(0x31, b''.join(items))
+          def der_int(n):
+              if n == 0: return der_tlv(0x02, b'\x00')
+              b = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+              if b[0] & 0x80: b = b'\x00' + b
+              return der_tlv(0x02, b)
+          def der_oid(parts):
+              out = bytearray([parts[0] * 40 + parts[1]])
+              for v in parts[2:]:
+                  segs = []
+                  while True:
+                      segs.append(v & 0x7f)
+                      v >>= 7
+                      if not v: break
+                  for i in range(len(segs) - 1, -1, -1):
+                      out.append(segs[i] | (0x80 if i > 0 else 0))
+              return der_tlv(0x06, bytes(out))
+          def der_bitstr(b): return der_tlv(0x03, b'\x00' + b)
+          def der_utf8(s): return der_tlv(0x0c, s.encode('utf-8'))
+          def der_prn(s): return der_tlv(0x13, s.encode('ascii'))
+          def der_utc(s): return der_tlv(0x17, s.encode('ascii'))
+
+          seed = os.environ["REPO_SEED"].encode("utf-8")
+          d = (int.from_bytes(hashlib.sha256(seed).digest(), 'big') % (N - 1)) + 1
+          Qx, Qy = mul(d, (Gx, Gy))
+          pub_bytes = b'\x04' + Qx.to_bytes(32, 'big') + Qy.to_bytes(32, 'big')
+
+          OID_EC_PUB = der_oid([1, 2, 840, 10045, 2, 1])
+          OID_P256 = der_oid([1, 2, 840, 10045, 3, 1, 7])
+          OID_ECDSA_SHA256 = der_oid([1, 2, 840, 10045, 4, 3, 2])
+          sec1 = der_seq(der_int(1), der_tlv(0x04, d.to_bytes(32, 'big')), der_tlv(0xa0, OID_P256), der_tlv(0xa1, der_bitstr(pub_bytes)))
+          name = der_seq(
+              der_set(der_seq(der_oid([2, 5, 4, 6]), der_prn("ID"))),
+              der_set(der_seq(der_oid([2, 5, 4, 10]), der_utf8("harissabtulibur"))),
+              der_set(der_seq(der_oid([2, 5, 4, 3]), der_utf8("Universal Offline Library"))),
+          )
+          tbs = der_seq(
+              der_tlv(0xa0, der_int(2)),
+              der_int(0x1001),
+              der_seq(OID_ECDSA_SHA256),
+              name,
+              der_seq(der_utc("250101000000Z"), der_utc("491231235959Z")),
+              name,
+              der_seq(der_seq(OID_EC_PUB, OID_P256), der_bitstr(pub_bytes)),
+              der_tlv(0xa3, der_seq(
+                  der_seq(der_oid([2, 5, 29, 19]), der_tlv(0x01, b'\xff'), der_tlv(0x04, der_seq())),
+                  der_seq(der_oid([2, 5, 29, 14]), der_tlv(0x04, der_tlv(0x04, hashlib.sha1(pub_bytes).digest()))),
+              )),
+          )
+          h1 = hashlib.sha256(tbs).digest()
+          V, K = b'\x01' * 32, b'\x00' * 32
+          xb = d.to_bytes(32, 'big')
+          K = hmac.new(K, V + b'\x00' + xb + h1, hashlib.sha256).digest()
+          V = hmac.new(K, V, hashlib.sha256).digest()
+          K = hmac.new(K, V + b'\x01' + xb + h1, hashlib.sha256).digest()
+          V = hmac.new(K, V, hashlib.sha256).digest()
+          while True:
+              V = hmac.new(K, V, hashlib.sha256).digest()
+              k = int.from_bytes(V, 'big')
+              if 1 <= k < N:
+                  Rx, _ = mul(k, (Gx, Gy))
+                  r = Rx % N
+                  s = (inv(k, N) * (int.from_bytes(h1, 'big') + r * d)) % N
+                  if s > N // 2: s = N - s
+                  if r != 0 and s != 0: break
+              K = hmac.new(K, V + b'\x00', hashlib.sha256).digest()
+              V = hmac.new(K, V, hashlib.sha256).digest()
+          cert_der = der_seq(tbs, der_seq(OID_ECDSA_SHA256), der_bitstr(der_seq(der_int(r), der_int(s))))
+          pem = lambda l, b: f"-----BEGIN {l}-----\n{base64.encodebytes(b).decode()}-----END {l}-----\n"
+          with open(os.environ["KEY_PEM"], "w") as f: f.write(pem("EC PRIVATE KEY", sec1))
+          with open(os.environ["CERT_PEM"], "w") as f: f.write(pem("CERTIFICATE", cert_der))
+          PY
+
+            openssl pkcs12 -export \
+              -in "$CERT_PEM" \
+              -inkey "$KEY_PEM" \
+              -out "$KS_FILE" \
+              -name "uolrelease" \
+              -passout "pass:${EPHEMERAL_PASS}"
+            rm -f "$KEY_PEM" "$CERT_PEM"
+
+            echo "ANDROID_KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=uolrelease" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_RELEASE_SIGNED=SIGNED (Persistent CI Release Signing)" >> "$GITHUB_ENV"
+            echo "Persistent deterministic CI release keystore configured (installable & updatable in-place)."
           fi
 
       - name: Download & verify Android offline tessdata (ind + eng, tessdata_fast 4.1.0)
@@ -88,25 +248,34 @@ jobs:
           download_and_verify "ind.traineddata" "69786901da87ab8766c1ea7fbb10b28f2110c14da3f6c8f2735df131fba95d88" 800000
           download_and_verify "eng.traineddata" "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2" 3500000
 
-      - name: Verify Phase 7 Android architecture & Windows isolation
+      - name: Verify Phase 7 Android architecture, icons, permissions, & Windows isolation
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse("android/app/src/main/AndroidManifest.xml").getroot()
-          android_ns = "{http://schemas.android.com/apk/res/android}name"
+          android_ns = "{http://schemas.android.com/apk/res/android}"
           for perm in root.findall("uses-permission"):
-              name = perm.attrib.get(android_ns) or perm.attrib.get("name") or ""
+              name = perm.attrib.get(f"{android_ns}name") or perm.attrib.get("name") or ""
               if name == "android.permission.INTERNET":
                   raise SystemExit("Pelanggaran aturan offline: tag <uses-permission android:name=\"android.permission.INTERNET\"> ditemukan di AndroidManifest.xml")
-          print("AndroidManifest.xml offline check OK (no INTERNET uses-permission)")
+          app_el = root.find("application")
+          if app_el is None or not app_el.attrib.get(f"{android_ns}icon"):
+              raise SystemExit("AndroidManifest.xml wajib memiliki android:icon pada <application>.")
+          print("AndroidManifest.xml offline & launcher icon check OK")
           PY
 
           required_sources=(
             "android/gradle.properties"
             "android/app/build.gradle.kts"
             "android/app/src/main/res/xml/file_paths.xml"
+            "android/app/src/main/res/drawable/ic_launcher_background.xml"
+            "android/app/src/main/res/drawable/ic_launcher_foreground.xml"
+            "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"
+            "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml"
+            "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+            "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
             "android/app/src/main/java/com/uol/library/MainActivity.kt"
             "android/app/src/main/java/com/uol/library/ocr/AndroidTesseractOcrEngine.kt"
             "android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt"
@@ -127,6 +296,9 @@ jobs:
           grep -q "Buka PDF Asli" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
           grep -q "ModalNavigationDrawer" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
           grep -q "Impor dari Windows" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
+          grep -q "harissabtulibur" android/app/build.gradle.kts
+          grep -q "AboutSectionContent" android/app/src/main/java/com/uol/library/ui/LibraryShellScreen.kt
+          grep -q "ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION" android/app/src/main/java/com/uol/library/MainActivity.kt
           grep -q "recoverInterruptedOcrJobs" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
           grep -q "markRemainingJobsCancelled" android/app/src/main/java/com/uol/library/data/OcrCheckpointRepository.kt
           grep -q "relinkDocuments" android/app/src/main/java/com/uol/library/data/UolBackupImporter.kt
@@ -136,7 +308,7 @@ jobs:
             exit 1
           fi
 
-          leaked=$(find android -type f \( -name "*.exe" -o -name "*.dll" -o -name "*.db" -o -name "*.db-wal" -o -name "*.pdf" -o -name "*.epub" -o -name "*.keystore" -o -name "*.jks" \) || true)
+          leaked=$(find android -type f \( -name "*.exe" -o -name "*.dll" -o -name "*.db" -o -name "*.db-wal" -o -name "*.pdf" -o -name "*.epub" -o -name "*.keystore" -o -name "*.jks" -o -name "*.p12" \) || true)
           if [ -n "$leaked" ]; then
             echo "Ditemukan biner terlarang, keystore, atau dokumen/database pribadi di android/:" >&2
             echo "$leaked" >&2
@@ -150,7 +322,7 @@ jobs:
           set -euo pipefail
           gradle :app:compileDebugKotlin :app:compileReleaseKotlin :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Verify dual APK payloads (Debug + Release, Tesseract4Android .so libs, tessdata)
+      - name: Verify dual APK payloads, icons, signature & version metadata
         shell: bash
         run: |
           set -euo pipefail
@@ -158,28 +330,32 @@ jobs:
 
           DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
           RELEASE_SIGNED_APK="android/app/build/outputs/apk/release/app-release.apk"
-          RELEASE_UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
 
           if [ ! -f "$DEBUG_APK" ]; then
             echo "Build Android Debug gagal: $DEBUG_APK tidak ditemukan." >&2
             exit 1
           fi
 
-          RELEASE_STATUS="SIGNED"
-          if [ -f "$RELEASE_SIGNED_APK" ]; then
-            RELEASE_SOURCE="$RELEASE_SIGNED_APK"
-          elif [ -f "$RELEASE_UNSIGNED_APK" ]; then
-            RELEASE_SOURCE="$RELEASE_UNSIGNED_APK"
-            RELEASE_STATUS="UNSIGNED (keystore secret ANDROID_KEYSTORE_* belum diatur)"
-          else
-            echo "Build Android Release gagal: tidak ditemukan app-release.apk maupun app-release-unsigned.apk." >&2
+          if [ ! -f "$RELEASE_SIGNED_APK" ]; then
+            echo "Build Android Release gagal: $RELEASE_SIGNED_APK tidak ditemukan (APK Release wajib ditandatangani agar dapat diinstal & diperbarui langsung)." >&2
             exit 1
           fi
 
           cp "$DEBUG_APK" android/dist/UniversalOfflineLibrary-debug.apk
-          cp "$RELEASE_SOURCE" android/dist/UniversalOfflineLibrary-release.apk
+          cp "$RELEASE_SIGNED_APK" android/dist/UniversalOfflineLibrary-release.apk
 
-          RELEASE_STATUS="$RELEASE_STATUS" python3 - <<'PY'
+          APKSIGNER_BIN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name "apksigner" -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          CERT_SHA256="unknown"
+          if [ -n "$APKSIGNER_BIN" ]; then
+            echo "Using apksigner: $APKSIGNER_BIN"
+            VERIFY_OUT=$("$APKSIGNER_BIN" verify --verbose --print-certs android/dist/UniversalOfflineLibrary-release.apk)
+            echo "$VERIFY_OUT"
+            CERT_SHA256=$(printf '%s\n' "$VERIFY_OUT" | grep -m1 "certificate SHA-256 digest:" | awk -F': ' '{print $2}' || echo "verified")
+          else
+            echo "Warning: apksigner binary not found in ANDROID_HOME/build-tools" >&2
+          fi
+
+          CERT_SHA256="$CERT_SHA256" python3 - <<'PY'
           import os
           import zipfile
           from pathlib import Path
@@ -189,7 +365,15 @@ jobs:
               ("Release APK", Path("android/dist/UniversalOfflineLibrary-release.apk")),
           ]
 
-          summary_lines = ["### Universal Offline Library — Android Dual APK Build Summary"]
+          ver_name = os.environ.get("ANDROID_VERSION_NAME", "unknown")
+          ver_code = os.environ.get("ANDROID_VERSION_CODE", "unknown")
+          rel_status = os.environ.get("ANDROID_RELEASE_SIGNED", "SIGNED")
+          cert_sha = os.environ.get("CERT_SHA256", "unknown")
+
+          summary_lines = [
+              "### Universal Offline Library — Android Dual APK Build Summary",
+              f"- **Version**: `{ver_name}` (`versionCode={ver_code}`)",
+          ]
 
           for label, apk_path in apks:
               size_bytes = apk_path.stat().st_size
@@ -208,6 +392,10 @@ jobs:
                   ):
                       if req not in info_map:
                           raise SystemExit(f"Komponen wajib hilang dari {apk_path.name}: {req}")
+
+                  has_icon = any("ic_launcher" in n for n in names if n.startswith("res/"))
+                  if not has_icon:
+                      raise SystemExit(f"App icon (ic_launcher) tidak ditemukan dalam {apk_path.name}")
 
                   for td in ("assets/tessdata/ind.traineddata", "assets/tessdata/eng.traineddata"):
                       if info_map[td].compress_type != zipfile.ZIP_STORED:
@@ -230,8 +418,8 @@ jobs:
 
                   abis = sorted({n.split("/")[1] for n in tess_so if len(n.split("/")) >= 3})
                   mb = round(size_bytes / (1024 * 1024), 2)
-                  print(f"Verified {label}: {apk_path} ({mb} MB) | ABIs: {abis} | tess_so={len(tess_so)} | lept_so={len(lept_so)}")
-                  extra = f" — Status Signing: `{os.environ.get('RELEASE_STATUS', '')}`" if "Release" in label else ""
+                  print(f"Verified {label}: {apk_path} ({mb} MB) | ABIs: {abis} | tess_so={len(tess_so)} | lept_so={len(lept_so)} | icons=OK")
+                  extra = f" — Status Signing: `{rel_status}` (`sha256: {cert_sha}`)" if "Release" in label else ""
                   summary_lines.append(f"- **{label} (`{apk_path.name}`)**: **{mb} MB** (ABIs: `{', '.join(abis)}`){extra}")
 
           summary_lines.append("- **Bundled Android OCR**: `Tesseract4Android` native `.so` + `assets/tessdata/ind.traineddata` & `eng.traineddata`")

@@ -15,11 +15,19 @@ export function AboutPage() {
         <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
           ARSITEKTUR &amp; PRINSIP PRIVASI
         </p>
-        <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-          UNIVERSAL OFFLINE LIBRARY
-        </h1>
+        <div className="mt-1 flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            UNIVERSAL OFFLINE LIBRARY
+          </h1>
+          <span className="rounded bg-slate-100 px-2 py-0.5 font-mono-data text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+            v1.8.0
+          </span>
+        </div>
         <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
           Perpustakaan digital pribadi dan mesin pencari isi dokumen offline untuk ribuan berkas PDF dan EPUB. Dirancang ringan untuk laptop Windows (RAM 8 GB) dan ponsel Android (RAM 4 GB) dengan satu format database <code className="font-mono-data">library.db</code> yang dapat dipindahkan antarperangkat.
+        </p>
+        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+          Author / Pengembang: <span className="font-semibold text-slate-800 dark:text-slate-200">harissabtulibur</span> (harissabtulibur@gmail.com)
         </p>
       </div>
 

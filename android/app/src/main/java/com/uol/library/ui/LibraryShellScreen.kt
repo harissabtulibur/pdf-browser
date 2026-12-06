@@ -1,5 +1,7 @@
 package com.uol.library.ui
 
+import android.os.Build
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,12 +37,15 @@ import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
@@ -86,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.uol.library.BuildConfig
 import com.uol.library.data.AndroidBookmarkItem
 import com.uol.library.data.AndroidDashboardSummary
 import com.uol.library.data.AndroidDatabaseProfile
@@ -115,6 +121,7 @@ enum class AndroidNavSection(val label: String, val icon: ImageVector) {
     HISTORY("Riwayat Membaca", Icons.Default.History),
     IMPORT_BACKUP("Impor dari Windows", Icons.Default.CloudDownload),
     SETTINGS("Pengaturan", Icons.Default.Settings),
+    ABOUT("Tentang", Icons.Default.Info),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -190,11 +197,27 @@ fun LibraryShellScreen(
     onPauseOcr: () -> Unit,
     onResumeOcr: () -> Unit,
     onCancelOcr: () -> Unit,
+    hasStoragePermission: Boolean = true,
+    showStoragePermissionPopup: Boolean = false,
+    onShowStoragePermissionPopup: () -> Unit = {},
+    onDismissStoragePermissionPopup: () -> Unit = {},
+    onGrantStoragePermission: () -> Unit = {},
+    onOpenStoragePermissionSettings: () -> Unit = {},
+    onOpenAppPermissionSettings: () -> Unit = {},
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var tabletSidebarExpanded by remember { mutableStateOf(true) }
     var topMenuExpanded by remember { mutableStateOf(false) }
+
+    if (showStoragePermissionPopup && !hasStoragePermission) {
+        StoragePermissionPopupDialog(
+            onDismiss = onDismissStoragePermissionPopup,
+            onGrantOrOpenSettings = onGrantStoragePermission,
+            onOpenStorageSettings = onOpenStoragePermissionSettings,
+            onOpenAppSettings = onOpenAppPermissionSettings,
+        )
+    }
 
     val cycleTheme = {
         val next = when (appThemeMode) {
@@ -320,6 +343,22 @@ fun LibraryShellScreen(
                                                 onRelinkFolder()
                                             },
                                         )
+                                        DropdownMenuItem(
+                                            text = { Text("Izin Penyimpanan Android") },
+                                            leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
+                                            onClick = {
+                                                topMenuExpanded = false
+                                                onOpenStoragePermissionSettings()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Tentang Aplikasi (v${BuildConfig.VERSION_NAME})") },
+                                            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                                            onClick = {
+                                                topMenuExpanded = false
+                                                onSectionChange(AndroidNavSection.ABOUT)
+                                            },
+                                        )
                                     }
                                 }
                             },
@@ -386,6 +425,9 @@ fun LibraryShellScreen(
                                     isScanningSafFolder = isScanningSafFolder,
                                     safScanProgressFraction = safScanProgressFraction,
                                     safScanProgressText = safScanProgressText,
+                                    hasStoragePermission = hasStoragePermission,
+                                    onOpenPermissionPopup = onShowStoragePermissionPopup,
+                                    onOpenStoragePermissionSettings = onOpenStoragePermissionSettings,
                                     onSwitchDatabaseProfile = onSwitchDatabaseProfile,
                                     onScanSafToNewDatabase = onScanSafToNewDatabase,
                                     onScanSafToActiveDatabase = onScanSafToActiveDatabase,
@@ -492,6 +534,11 @@ fun LibraryShellScreen(
                                     databaseProfiles = databaseProfiles,
                                     activeDatabaseProfile = activeDatabaseProfile,
                                     isBusy = isImportingBackup || isScanningSafFolder,
+                                    hasStoragePermission = hasStoragePermission,
+                                    onGrantStoragePermission = onGrantStoragePermission,
+                                    onOpenStoragePermissionSettings = onOpenStoragePermissionSettings,
+                                    onOpenAppPermissionSettings = onOpenAppPermissionSettings,
+                                    onOpenAbout = { onSectionChange(AndroidNavSection.ABOUT) },
                                     onSwitchDatabaseProfile = onSwitchDatabaseProfile,
                                     onCreateEmptyDatabaseProfile = onCreateEmptyDatabaseProfile,
                                     onScanSafToNewDatabase = onScanSafToNewDatabase,
@@ -509,6 +556,14 @@ fun LibraryShellScreen(
                                     safTreeUriString = safTreeUriString,
                                     onPickSafFolder = onPickSafTreeFolder,
                                     onRelinkFolder = onRelinkFolder,
+                                )
+                            }
+
+                            AndroidNavSection.ABOUT -> {
+                                AboutSectionContent(
+                                    hasStoragePermission = hasStoragePermission,
+                                    onOpenStoragePermissionSettings = onOpenStoragePermissionSettings,
+                                    onOpenAppPermissionSettings = onOpenAppPermissionSettings,
                                 )
                             }
                         }
@@ -640,6 +695,9 @@ private fun DashboardSectionContent(
     isScanningSafFolder: Boolean,
     safScanProgressFraction: Float?,
     safScanProgressText: String?,
+    hasStoragePermission: Boolean,
+    onOpenPermissionPopup: () -> Unit,
+    onOpenStoragePermissionSettings: () -> Unit,
     onSwitchDatabaseProfile: (String) -> Unit,
     onScanSafToNewDatabase: (String?) -> Unit,
     onScanSafToActiveDatabase: () -> Unit,
@@ -658,6 +716,48 @@ private fun DashboardSectionContent(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (!hasStoragePermission) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenStoragePermissionSettings() },
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null)
+                            Text(
+                                text = "Izin Penyimpanan Dibutuhkan",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(
+                            text = "Ketuk kartu ini atau tombol di bawah untuk langsung membuka Pengaturan Izin Android agar aplikasi dapat mengakses file PDF, EPUB, dan paket .uolbackup di penyimpanan perangkat.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onOpenStoragePermissionSettings) {
+                                Text("Buka Pengaturan Izin")
+                            }
+                            OutlinedButton(onClick = onOpenPermissionPopup) {
+                                Text("Detail Izin")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -2018,6 +2118,11 @@ private fun SettingsSectionContent(
     databaseProfiles: List<AndroidDatabaseProfile>,
     activeDatabaseProfile: AndroidDatabaseProfile?,
     isBusy: Boolean,
+    hasStoragePermission: Boolean,
+    onGrantStoragePermission: () -> Unit,
+    onOpenStoragePermissionSettings: () -> Unit,
+    onOpenAppPermissionSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     onSwitchDatabaseProfile: (String) -> Unit,
     onCreateEmptyDatabaseProfile: (String?) -> Unit,
     onScanSafToNewDatabase: (String?) -> Unit,
@@ -2329,6 +2434,50 @@ private fun SettingsSectionContent(
             }
         }
 
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenStoragePermissionSettings() },
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Default.Security, contentDescription = null)
+                    Text(
+                        text = "Izin Penyimpanan & Sistem Android",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    text = if (hasStoragePermission) {
+                        "Status: Izin akses penyimpanan aktif. Ketuk untuk membuka pengaturan izin Android."
+                    } else {
+                        "Status: Izin penyimpanan belum aktif. Ketuk di sini untuk membuka Pengaturan Izin Android."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (hasStoragePermission) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onGrantStoragePermission) {
+                        Text(if (hasStoragePermission) "Pengaturan Izin Penyimpanan" else "Izinkan Penyimpanan")
+                    }
+                    OutlinedButton(onClick = onOpenAppPermissionSettings) {
+                        Text("Detail Izin Aplikasi")
+                    }
+                }
+            }
+        }
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -2343,6 +2492,252 @@ private fun SettingsSectionContent(
                     text = "Aplikasi Android ini tidak memiliki izin akses internet dan memproses seluruh pencarian SQLite FTS5, pembacaan PDF/EPUB, migrasi .uolbackup, serta OCR secara lokal di perangkat.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(onClick = onOpenAbout) {
+                    Icon(Icons.Default.Info, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tentang Aplikasi & Versi (v${BuildConfig.VERSION_NAME})")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoragePermissionPopupDialog(
+    onDismiss: () -> Unit,
+    onGrantOrOpenSettings: () -> Unit,
+    onOpenStorageSettings: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Security, contentDescription = null) },
+        title = {
+            Text(
+                text = "Izin Penyimpanan Diperlukan",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Agar aplikasi dapat memindai folder koleksi, membaca berkas PDF/EPUB, serta memuat database .db dan paket .uolbackup secara offline, aktifkan izin akses penyimpanan di Pengaturan Android.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Surface(
+                    tonalElevation = 2.dp,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenStorageSettings() },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Akses Penyimpanan Perangkat",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Ketuk di sini untuk langsung menuju Pengaturan Izin Android",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Icon(Icons.Default.OpenInNew, contentDescription = "Buka Pengaturan Izin")
+                    }
+                }
+                Surface(
+                    tonalElevation = 1.dp,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenAppSettings() },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Buka Halaman Info & Semua Izin Aplikasi",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Icons.Default.Settings, contentDescription = null)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onGrantOrOpenSettings) {
+                Text("Buka Pengaturan Izin")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Nanti")
+            }
+        },
+    )
+}
+
+@Composable
+private fun AboutSectionContent(
+    hasStoragePermission: Boolean,
+    onOpenStoragePermissionSettings: () -> Unit,
+    onOpenAppPermissionSettings: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = null)
+                    Column {
+                        Text(
+                            text = "UNIVERSAL OFFLINE LIBRARY",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Versi ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Text(
+                    text = "Revisi Git: ${BuildConfig.GIT_REVISION} · Build: ${BuildConfig.BUILD_TIMESTAMP_UTC}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Default.Person, contentDescription = null)
+                    Text(
+                        text = "Author & Pengembang",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    text = BuildConfig.APP_AUTHOR,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Email: ${BuildConfig.APP_AUTHOR_EMAIL}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "ID Paket: ${BuildConfig.APPLICATION_ID} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Tentang Aplikasi",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Universal Offline Library adalah aplikasi perpustakaan digital pribadi dan mesin pencari isi dokumen 100% offline untuk koleksi PDF dan EPUB.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "• Pencarian teks penuh berkecepatan tinggi berbasis SQLite FTS5 (unicode61) lintas dokumen dan multi-database.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "• Pembaca PDF (PdfRenderer) dan EPUB (WebView offline) lengkap dengan bookmark, catatan, serta riwayat membaca.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "• OCR offline native menggunakan Tesseract4Android (bahasa Indonesia + Inggris) langsung di perangkat tanpa koneksi internet.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "• Mendukung impor langsung database .db serta paket cadangan .uolbackup/.zip dari versi Windows Desktop.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "• Nol izin internet (offline murni): seluruh berkas dan indeks tetap aman di perangkat Anda.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenStoragePermissionSettings() },
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Status Izin Penyimpanan",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = if (hasStoragePermission) {
+                        "Izin akses penyimpanan sudah aktif. Ketuk untuk meninjau atau mengubah pengaturan izin."
+                    } else {
+                        "Izin penyimpanan belum aktif. Ketuk untuk membuka Pengaturan Izin Android."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenStoragePermissionSettings) {
+                        Text("Pengaturan Penyimpanan")
+                    }
+                    OutlinedButton(onClick = onOpenAppPermissionSettings) {
+                        Text("Info Izin Aplikasi")
+                    }
+                }
             }
         }
     }

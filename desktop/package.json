@@ -1,8 +1,8 @@
 {
   "name": "universal-offline-library-desktop",
-  "version": "1.0.0",
+  "version": "1.8.0",
   "description": "Electron shell for Universal Offline Library (Windows Desktop)",
-  "author": "Universal Offline Library Contributors",
+  "author": "harissabtulibur <harissabtulibur@gmail.com>",
   "license": "MIT",
   "main": "dist-electron/main.js",
   "scripts": {

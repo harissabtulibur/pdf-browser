@@ -20,7 +20,7 @@ from database import CURRENT_SCHEMA_VERSION, LibraryDatabase
 from scanner import compute_sha256, is_safe_subpath
 
 PACKAGE_FORMAT_VERSION = "2.0.0"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 CHUNK_SIZE = 256 * 1024  # 256 KB streaming chunks for low RAM usage
 ARCHIVE_ROOT_NAME = "UniversalOfflineLibrary_Export"
 VALID_EXPORT_SCOPES = ("full", "db_ocr_index", "db_only")

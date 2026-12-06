@@ -57,12 +57,20 @@ function createWindow(): void {
   startPythonBackend(dbPath);
   registerIpcHandlers(() => mainWindow, dbPath);
 
+  const iconCandidates = [
+    path.join(__dirname, '../renderer/dist/icon.png'),
+    path.join(__dirname, '../../installer/icon.png'),
+    path.join(__dirname, '../renderer/dist/favicon.svg'),
+  ];
+  const resolvedIcon = iconCandidates.find((p) => fs.existsSync(p));
+
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 1024,
     minHeight: 700,
     title: 'UNIVERSAL OFFLINE LIBRARY',
+    ...(resolvedIcon ? { icon: resolvedIcon } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

@@ -14,6 +14,7 @@ extraResources:
   - from: ../resources/ocr
     to: ocr
 win:
+  icon: ../installer/icon.ico
   target:
     - target: nsis
       arch:
