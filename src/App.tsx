@@ -560,6 +560,7 @@ export default function App() {
         folders={folders}
         isDesktopMode={isDesktopMode}
         activeLibraryRoot={settings.libraryRootPath}
+        databaseSizeBytes={desktopStats?.database_size_bytes ?? 0}
         onSelectExportDestination={selectExportDestination}
         onStartDesktopExport={startDesktopExport}
         onPollExportProgress={pollDesktopExportProgress}

@@ -119,6 +119,7 @@ def _safe_write_stdout_line(text: str) -> bool:
 
 
 _configure_utf8_stdio()
+logging.raiseExceptions = False
 
 logging.basicConfig(
     level=logging.INFO,

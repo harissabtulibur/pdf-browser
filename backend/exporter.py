@@ -103,7 +103,12 @@ def _write_file_to_zip_streaming(
 ) -> tuple[str, int]:
     """Stream a file from disk into a ZipFile archive in bounded chunks with SHA-256 verification."""
     stat = src_file.stat()
-    zinfo = zipfile.ZipInfo.from_file(src_file, arcname=arcname)
+    try:
+        zinfo = zipfile.ZipInfo.from_file(src_file, arcname=arcname)
+    except ValueError:
+        zinfo = zipfile.ZipInfo(arcname)
+    if zinfo.date_time < (1980, 1, 1, 0, 0, 0):
+        zinfo.date_time = (1980, 1, 1, 0, 0, 0)
     zinfo.compress_type = compress_type
     digest = hashlib.sha256()
     written = 0
@@ -307,20 +312,23 @@ def _prepare_portable_snapshot_db(
 def _select_export_rows(
     db: LibraryDatabase,
     folder_prefix: str = "",
+    *,
+    include_missing: bool = False,
 ) -> list[dict[str, Any]]:
     norm_prefix = _normalize_rel_posix(folder_prefix)
+    missing_clause = "" if include_missing else "d.is_missing = 0 AND "
+    missing_only_where = "" if include_missing else "WHERE d.is_missing = 0"
     with db.connect() as conn:
         if norm_prefix:
             rows = conn.execute(
-                """
+                f"""
                 SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui') AS author,
                        d.format, d.relative_path, COALESCE(f.relative_path, '') AS folder_path,
                        d.file_hash, d.file_size, d.indexing_status, d.ocr_status,
                        d.total_pages, d.extracted_pages, d.ocr_pages
                 FROM documents d
                 LEFT JOIN folders f ON f.id = d.folder_id
-                WHERE d.is_missing = 0
-                  AND (
+                WHERE {missing_clause}(
                     COALESCE(f.relative_path, '') = ?
                     OR COALESCE(f.relative_path, '') LIKE ?
                     OR d.relative_path LIKE ?
@@ -331,14 +339,14 @@ def _select_export_rows(
             ).fetchall()
         else:
             rows = conn.execute(
-                """
+                f"""
                 SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui') AS author,
                        d.format, d.relative_path, COALESCE(f.relative_path, '') AS folder_path,
                        d.file_hash, d.file_size, d.indexing_status, d.ocr_status,
                        d.total_pages, d.extracted_pages, d.ocr_pages
                 FROM documents d
                 LEFT JOIN folders f ON f.id = d.folder_id
-                WHERE d.is_missing = 0
+                {missing_only_where}
                 ORDER BY d.relative_path ASC
                 """
             ).fetchall()
@@ -362,9 +370,8 @@ def _build_metadata_documents(
     epub_count = sum(1 for item in manifest_entries if item["format"] == "EPUB")
     includes_files = export_scope == "full"
     includes_ocr_and_index = export_scope in ("full", "db_ocr_index")
-    total_doc_bytes = (
-        sum(int(item["file_size"]) for item in manifest_entries) if includes_files else 0
-    )
+    catalog_doc_bytes = sum(int(item["file_size"]) for item in manifest_entries)
+    total_doc_bytes = catalog_doc_bytes if includes_files else 0
 
     uolbackup_header = {
         "magic": "UOLBACKUP",
@@ -405,6 +412,7 @@ def _build_metadata_documents(
         "folder_count": db_meta.get("folder_count", 0),
         "failed_document_count": db_meta.get("failed_document_count", 0),
         "total_documents_bytes": total_doc_bytes,
+        "catalog_documents_bytes": catalog_doc_bytes,
         "database_size_bytes": db_size_bytes,
         "estimated_package_bytes": total_doc_bytes + db_size_bytes,
         "db_sha256": db_sha256,
@@ -515,7 +523,7 @@ def export_library_package(
 
     norm_prefix = _normalize_rel_posix(folder_prefix)
     started = time.monotonic()
-    rows = _select_export_rows(db, norm_prefix)
+    rows = _select_export_rows(db, norm_prefix, include_missing=not includes_files)
 
     # Pre-scan source files (when includes_files=True) or use DB rows directly (db_only / db_ocr_index)
     valid_sources: list[tuple[dict[str, Any], Path | None, str, int]] = []
@@ -611,6 +619,8 @@ def export_library_package(
             update_step("Menghitung SHA-256 database...")
             db_sha256 = compute_sha256(staged_db)
             db_size = staged_db.stat().st_size
+            if not includes_files:
+                prog.total_bytes = db_size
 
             prog.phase = "packaging_zip"
             prog.current_file = "library.db"
@@ -627,13 +637,18 @@ def export_library_package(
                 for sub_dir in ("documents", "images", "thumbnails"):
                     zf.writestr(f"{ARCHIVE_ROOT_NAME}/{sub_dir}/", b"")
 
+                def on_db_bytes(delta: int) -> None:
+                    if not includes_files:
+                        prog.bytes_written += delta
+                    emit(force=False)
+
                 _write_file_to_zip_streaming(
                     zf,
                     staged_db,
                     f"{ARCHIVE_ROOT_NAME}/library.db",
                     compress_type=zipfile.ZIP_DEFLATED,
                     cancel_check=cancel_check,
-                    on_bytes=lambda _d: emit(force=False),
+                    on_bytes=on_db_bytes,
                 )
 
                 for row, src_file, rel_posix, fsize in valid_sources:
@@ -761,6 +776,9 @@ def export_library_package(
         update_step("Menghitung SHA-256 database...")
         db_sha256 = compute_sha256(staged_db)
         db_size = staged_db.stat().st_size
+        if not includes_files:
+            prog.total_bytes = db_size
+            prog.bytes_written = db_size
 
         prog.phase = "copying"
         prog.current_file = ""

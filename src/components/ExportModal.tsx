@@ -27,6 +27,7 @@ interface ExportModalProps {
   folders: FolderNode[];
   isDesktopMode: boolean;
   activeLibraryRoot: string;
+  databaseSizeBytes?: number;
   onSelectExportDestination: (format: ExportFormat) => Promise<string | null>;
   onStartDesktopExport: (options: {
     exportFormat: ExportFormat;
@@ -68,6 +69,7 @@ export function ExportModal({
   folders,
   isDesktopMode,
   activeLibraryRoot,
+  databaseSizeBytes = 0,
   onSelectExportDestination,
   onStartDesktopExport,
   onPollExportProgress,
@@ -118,7 +120,9 @@ export function ExportModal({
   const pdfCount = scopedDocs.filter((d) => d.format === 'PDF').length;
   const epubCount = scopedDocs.filter((d) => d.format === 'EPUB').length;
   const includesFiles = exportScope === 'full';
-  const totalBytes = includesFiles ? scopedDocs.reduce((acc, d) => acc + d.fileSizeBytes, 0) : 0;
+  const catalogBytes = scopedDocs.reduce((acc, d) => acc + d.fileSizeBytes, 0);
+  const dbBytes = Math.max(0, databaseSizeBytes);
+  const totalBytes = includesFiles ? catalogBytes : dbBytes;
 
   const handleChooseDestination = async () => {
     setErrorMsg(null);
@@ -173,7 +177,7 @@ export function ExportModal({
       library_info: {
         app_name: 'UNIVERSAL OFFLINE LIBRARY',
         package_format_version: '2.0.0',
-        schema_version: 5,
+        schema_version: 6,
         exported_at: new Date().toISOString(),
         export_format: exportFormat,
         export_scope: exportScope,
@@ -367,10 +371,23 @@ export function ExportModal({
             </div>
           </div>
           <div>
-            <div className="text-slate-500 dark:text-slate-400">Ukuran File Dokumen</div>
-            <div className="mt-0.5 font-mono-data font-semibold text-slate-900 dark:text-slate-100">
-              {includesFiles ? formatBytes(totalBytes) : '0 B (Database saja)'}
+            <div className="text-slate-500 dark:text-slate-400">
+              {includesFiles ? 'Ukuran File Dokumen' : 'Perkiraan Ukuran DB'}
             </div>
+            <div className="mt-0.5 font-mono-data font-semibold text-slate-900 dark:text-slate-100">
+              {includesFiles
+                ? formatBytes(totalBytes)
+                : dbBytes > 0
+                  ? exportScope === 'db_only'
+                    ? `Ringan (< ${formatBytes(dbBytes)})`
+                    : `~${formatBytes(dbBytes)}`
+                  : 'Database + Indeks'}
+            </div>
+            {!includesFiles && catalogBytes > 0 && (
+              <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                Referensi {formatBytes(catalogBytes)}
+              </div>
+            )}
           </div>
           <div>
             <div className="text-slate-500 dark:text-slate-400">Verifikasi Paket</div>
@@ -397,7 +414,7 @@ export function ExportModal({
               : 'SQLite + FTS5 + hasil OCR halaman + bookmark, catatan, riwayat'}
             )
           </div>
-          <div>├── library_info.json (versi skema v5 · statistik OCR · kompatibilitas Android)</div>
+          <div>├── library_info.json (versi skema v6 · statistik OCR · kompatibilitas Android)</div>
           <div>├── manifest.json ({scopedDocs.length} dokumen · relative path · SHA-256)</div>
           <div>
             └── documents/{' '}

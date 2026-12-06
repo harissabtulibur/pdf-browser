@@ -514,6 +514,33 @@ class Phase7UolBackupMigrationTests(unittest.TestCase):
         ):
             main_mod.main()
 
+    def test_09_export_db_ocr_index_reports_db_bytes_and_includes_missing_docs(self) -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE documents SET is_missing = 1")
+
+        snapshots = []
+        backup_path = export_library_package(
+            self.db,
+            "",
+            self.root / "DbOnlyMissingDocs",
+            export_format="uolbackup",
+            export_scope="db_ocr_index",
+            progress_callback=lambda snap: snapshots.append((snap.total_bytes, snap.bytes_written, snap.processed_files)),
+        )
+        self.assertTrue(backup_path.is_file())
+        self.assertGreater(backup_path.stat().st_size, 0)
+        self.assertTrue(snapshots)
+        last_total, last_written, last_processed = snapshots[-1]
+        self.assertEqual(last_processed, 3)
+        self.assertGreater(last_total, 0)
+        self.assertGreater(last_written, 0)
+
+        with zipfile.ZipFile(backup_path, "r") as zf:
+            info = json.loads(zf.read("UniversalOfflineLibrary_Export/library_info.json"))
+            self.assertEqual(info["document_count"], 3)
+            self.assertGreater(info["database_size_bytes"], 0)
+            self.assertGreater(info["catalog_documents_bytes"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
