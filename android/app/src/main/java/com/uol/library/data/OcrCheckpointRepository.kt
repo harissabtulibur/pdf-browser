@@ -132,14 +132,49 @@ class OcrCheckpointRepository(
     val dbFile: File
         get() = File(context.filesDir, dbFileName)
 
+    @Volatile
+    private var schemaEnsured: Boolean = false
+
+    fun invalidateSchemaCache() {
+        schemaEnsured = false
+    }
+
+    private fun configureLightweightPragmas(db: SQLiteDatabase) {
+        // Cap page cache at ~4 MB & disable mmap so multi-hundred-MB DBs stay friendly on 4 GB RAM
+        runCatching { db.execSQL("PRAGMA cache_size = -4000;") }
+        runCatching { db.execSQL("PRAGMA temp_store = MEMORY;") }
+        runCatching { db.execSQL("PRAGMA mmap_size = 0;") }
+    }
+
     fun openWritableDatabase(): SQLiteDatabase {
         val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
         runCatching { db.setForeignKeyConstraintsEnabled(true) }.onFailure {
             runCatching { db.execSQL("PRAGMA foreign_keys = ON;") }
         }
         db.enableWriteAheadLogging()
-        ensureCompatibleSchema(db)
+        configureLightweightPragmas(db)
+        if (!schemaEnsured) {
+            ensureCompatibleSchema(db)
+            schemaEnsured = true
+        }
         return db
+    }
+
+    fun openReadableDatabase(): SQLiteDatabase {
+        if (!schemaEnsured || !dbFile.exists()) {
+            openWritableDatabase().close()
+        }
+        return runCatching {
+            SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            ).also { db ->
+                configureLightweightPragmas(db)
+            }
+        }.getOrElse {
+            openWritableDatabase()
+        }
     }
 
     fun checkpointWal() {
@@ -155,6 +190,7 @@ class OcrCheckpointRepository(
 
     fun ensureV6OcrCheckpointSchema(db: SQLiteDatabase) {
         ensureCompatibleSchema(db)
+        schemaEnsured = true
     }
 
     fun ensureCompatibleSchema(db: SQLiteDatabase) {
@@ -426,6 +462,11 @@ class OcrCheckpointRepository(
             """.trimIndent(),
         )
 
+        runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_pages_doc_page ON pages(document_id, page_number);") }
+        runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_documents_folder ON documents(folder_id);") }
+        runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_documents_indexing_status ON documents(indexing_status);") }
+        runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_android_doc_files_status ON android_document_files(link_status);") }
+
         ensureFtsTablesAndTriggers(db)
     }
 
@@ -568,11 +609,34 @@ class OcrCheckpointRepository(
 
     fun rebuildFtsIndexes(db: SQLiteDatabase) {
         ensureFtsTablesAndTriggers(db)
-        runCatching {
-            db.execSQL("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES ('rebuild');")
+        val contentFtsInSync = runCatching {
+            val chunkCount = db.rawQuery("SELECT COUNT(*) FROM content_chunks", null).use { cur ->
+                if (cur.moveToFirst()) cur.getLong(0) else 0L
+            }
+            val ftsDocCount = db.rawQuery("SELECT COUNT(*) FROM content_chunks_fts_docsize", null).use { cur ->
+                if (cur.moveToFirst()) cur.getLong(0) else -1L
+            }
+            chunkCount == ftsDocCount
+        }.getOrDefault(false)
+        if (!contentFtsInSync) {
+            runCatching {
+                db.execSQL("INSERT INTO content_chunks_fts(content_chunks_fts) VALUES ('rebuild');")
+            }
         }
-        runCatching {
-            db.execSQL("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES ('rebuild');")
+
+        val metaFtsInSync = runCatching {
+            val docCount = db.rawQuery("SELECT COUNT(*) FROM documents", null).use { cur ->
+                if (cur.moveToFirst()) cur.getLong(0) else 0L
+            }
+            val metaDocCount = db.rawQuery("SELECT COUNT(*) FROM documents_metadata_fts_docsize", null).use { cur ->
+                if (cur.moveToFirst()) cur.getLong(0) else -1L
+            }
+            docCount == metaDocCount
+        }.getOrDefault(false)
+        if (!metaFtsInSync) {
+            runCatching {
+                db.execSQL("INSERT INTO documents_metadata_fts(documents_metadata_fts) VALUES ('rebuild');")
+            }
         }
     }
 
@@ -760,7 +824,7 @@ class OcrCheckpointRepository(
         documentId: Long,
         fallbackResolver: (String) -> String,
     ): String? {
-        openWritableDatabase().use { db ->
+        openReadableDatabase().use { db ->
             db.rawQuery(
                 """
                 SELECT a.saf_doc_uri, a.local_cache_path, d.relative_path
@@ -1073,7 +1137,7 @@ class OcrCheckpointRepository(
     }
 
     fun getDashboardSummary(): AndroidDashboardSummary {
-        openWritableDatabase().use { db ->
+        openReadableDatabase().use { db ->
             var totalDocs = 0
             var totalPdf = 0
             var totalEpub = 0
@@ -1156,12 +1220,14 @@ class OcrCheckpointRepository(
 
     fun listFolders(): List<AndroidFolderItem> {
         val list = mutableListOf<AndroidFolderItem>()
-        openWritableDatabase().use { db ->
+        openReadableDatabase().use { db ->
             db.rawQuery(
                 """
                 SELECT f.id, f.parent_id, COALESCE(f.folder_name, ''), COALESCE(f.relative_path, ''),
-                       (SELECT COUNT(*) FROM documents d WHERE d.folder_id = f.id)
+                       COUNT(d.id)
                 FROM folders f
+                LEFT JOIN documents d ON d.folder_id = f.id
+                GROUP BY f.id
                 ORDER BY f.relative_path ASC
                 """.trimIndent(),
                 null,
@@ -1192,7 +1258,26 @@ class OcrCheckpointRepository(
         } else {
             ""
         }
-        openWritableDatabase().use { db ->
+
+        val internalDocsDir = File(context.filesDir, "library_documents")
+        val usesDefaultInternalDir = fallbackResolver != null &&
+            fallbackResolver("probe").startsWith(internalDocsDir.absolutePath)
+        val cachedInternalMap: Map<String, String> = if (usesDefaultInternalDir && internalDocsDir.isDirectory) {
+            val entries = internalDocsDir.list()
+            if (entries != null && entries.isNotEmpty()) {
+                buildMap {
+                    internalDocsDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                        put(f.relativeTo(internalDocsDir).invariantSeparatorsPath.lowercase(), f.absolutePath)
+                    }
+                }
+            } else {
+                emptyMap()
+            }
+        } else {
+            emptyMap()
+        }
+
+        openReadableDatabase().use { db ->
             db.rawQuery(
                 """
                 SELECT d.id, COALESCE(d.title, ''), COALESCE(d.author, 'Tidak Diketahui'), COALESCE(d.format, 'PDF'),
@@ -1213,14 +1298,20 @@ class OcrCheckpointRepository(
             ).use { cur ->
                 while (cur.moveToNext()) {
                     val relPath = cur.getString(4) ?: ""
+                    val normRelLower = relPath.replace("\\", "/").trimStart('/').lowercase()
                     val fileName = relPath.substringAfterLast('/').substringAfterLast('\\')
                     val safUri = cur.getString(18)
                     val localCache = cur.getString(19)
-                    val fallbackPath = fallbackResolver?.invoke(relPath)
                     val resolved = when {
                         !safUri.isNullOrBlank() -> safUri
-                        !localCache.isNullOrBlank() && File(localCache).exists() -> localCache
-                        !fallbackPath.isNullOrBlank() && File(fallbackPath).exists() -> fallbackPath
+                        !localCache.isNullOrBlank() && (
+                            cachedInternalMap[normRelLower] == localCache || File(localCache).exists()
+                            ) -> localCache
+                        cachedInternalMap.isNotEmpty() -> cachedInternalMap[normRelLower]
+                        !usesDefaultInternalDir && fallbackResolver != null -> {
+                            val candidate = fallbackResolver(relPath)
+                            if (File(candidate).exists()) candidate else null
+                        }
                         else -> null
                     }
                     val missingFlag = cur.getInt(17) == 1 || resolved == null
@@ -1280,7 +1371,7 @@ class OcrCheckpointRepository(
 
     fun listBookmarks(): List<AndroidBookmarkItem> {
         val list = mutableListOf<AndroidBookmarkItem>()
-        openWritableDatabase().use { db ->
+        openReadableDatabase().use { db ->
             db.rawQuery(
                 """
                 SELECT b.id, b.document_id, COALESCE(d.title, ''), COALESCE(d.format, 'PDF'), COALESCE(d.relative_path, ''),
@@ -1338,7 +1429,7 @@ class OcrCheckpointRepository(
 
     fun listNotes(): List<AndroidNoteItem> {
         val list = mutableListOf<AndroidNoteItem>()
-        openWritableDatabase().use { db ->
+        openReadableDatabase().use { db ->
             db.rawQuery(
                 """
                 SELECT n.id, n.document_id, COALESCE(d.title, ''), COALESCE(d.format, 'PDF'), COALESCE(d.relative_path, ''),
@@ -1430,7 +1521,7 @@ class OcrCheckpointRepository(
 
     fun listReadingHistory(): List<AndroidReadingHistoryItem> {
         val list = mutableListOf<AndroidReadingHistoryItem>()
-        openWritableDatabase().use { db ->
+        openReadableDatabase().use { db ->
             db.rawQuery(
                 """
                 SELECT h.id, h.document_id, COALESCE(d.title, ''), COALESCE(d.format, 'PDF'), COALESCE(d.relative_path, ''),
@@ -1466,7 +1557,7 @@ class OcrCheckpointRepository(
     }
 
     fun getSetting(key: String, defaultValue: String): String {
-        openWritableDatabase().use { db ->
+        openReadableDatabase().use { db ->
             db.rawQuery("SELECT value FROM settings WHERE key = ?", arrayOf(key)).use { cur ->
                 if (cur.moveToFirst()) return cur.getString(0) ?: defaultValue
             }
@@ -1488,7 +1579,7 @@ class OcrCheckpointRepository(
         if (cleaned.length < 2) return emptyList()
         val results = mutableListOf<AndroidSearchResult>()
         val seenKeys = mutableSetOf<String>()
-        openWritableDatabase().use { db ->
+        openReadableDatabase().use { db ->
             val likeArg = "%$cleaned%"
 
             // 1. Try FTS5 full-text search first (fast for imported Windows libraries)
@@ -1496,14 +1587,15 @@ class OcrCheckpointRepository(
                 .split(Regex("\\s+"))
                 .map { it.replace(Regex("[^\\p{L}\\p{N}]"), "") }
                 .filter { it.length >= 2 }
+            var ftsSucceeded = false
             if (ftsTokens.isNotEmpty()) {
                 val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
-                runCatching {
+                ftsSucceeded = runCatching {
                     db.rawQuery(
                         """
                         SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
                                p.page_number, ch.title, ch.section_identifier,
-                               c.chunk_text, c.source_type, COALESCE(d.is_missing, 0)
+                               substr(c.chunk_text, 1, 220), c.source_type, COALESCE(d.is_missing, 0)
                         FROM content_chunks_fts f
                         JOIN content_chunks c ON c.id = f.rowid
                         JOIN documents d ON d.id = c.document_id
@@ -1519,93 +1611,144 @@ class OcrCheckpointRepository(
                             addSearchResultRow(cur, seenKeys, results)
                         }
                     }
-                }
+                }.isSuccess
             }
 
-            // 2. Substring LIKE fallback on content_chunks (catches punctuation/hyphen/partial matches)
-            if (results.size < limit) {
-                db.rawQuery(
-                    """
-                    SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
-                           p.page_number, ch.title, ch.section_identifier,
-                           c.chunk_text, c.source_type, COALESCE(d.is_missing, 0)
-                    FROM content_chunks c
-                    JOIN documents d ON d.id = c.document_id
-                    LEFT JOIN pages p ON p.id = c.page_id
-                    LEFT JOIN chapters ch ON ch.id = c.chapter_id
-                    WHERE c.chunk_text LIKE ?
-                    ORDER BY CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END, COALESCE(p.page_number, 1) ASC
-                    LIMIT ?
-                    """.trimIndent(),
-                    arrayOf(likeArg, (limit - results.size).toString()),
-                ).use { cur ->
-                    while (cur.moveToNext()) {
-                        addSearchResultRow(cur, seenKeys, results)
+            // 2. Substring LIKE fallback ONLY when FTS5 returned 0 hits (avoids full-table scans on Helio G99)
+            if (results.isEmpty() || !ftsSucceeded) {
+                if (results.size < limit) {
+                    db.rawQuery(
+                        """
+                        SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
+                               p.page_number, ch.title, ch.section_identifier,
+                               substr(c.chunk_text, 1, 220), c.source_type, COALESCE(d.is_missing, 0)
+                        FROM content_chunks c
+                        JOIN documents d ON d.id = c.document_id
+                        LEFT JOIN pages p ON p.id = c.page_id
+                        LEFT JOIN chapters ch ON ch.id = c.chapter_id
+                        WHERE c.chunk_text LIKE ?
+                        ORDER BY CASE WHEN c.source_type = 'TEXT' THEN 0 ELSE 1 END, COALESCE(p.page_number, 1) ASC
+                        LIMIT ?
+                        """.trimIndent(),
+                        arrayOf(likeArg, (limit - results.size).toString()),
+                    ).use { cur ->
+                        while (cur.moveToNext()) {
+                            addSearchResultRow(cur, seenKeys, results)
+                        }
+                    }
+                }
+
+                // 3. Direct search on pages ONLY if content_chunks yielded nothing
+                if (results.isEmpty()) {
+                    db.rawQuery(
+                        """
+                        SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
+                               p.page_number, NULL, NULL,
+                               substr(CASE WHEN length(trim(p.ocr_text)) > 0 THEN p.ocr_text ELSE p.extracted_text END, 1, 220),
+                               CASE WHEN length(trim(p.ocr_text)) > 0 THEN 'OCR' ELSE 'TEXT' END,
+                               COALESCE(d.is_missing, 0)
+                        FROM pages p
+                        JOIN documents d ON d.id = p.document_id
+                        WHERE p.ocr_text LIKE ? OR p.extracted_text LIKE ?
+                        ORDER BY p.page_number ASC
+                        LIMIT ?
+                        """.trimIndent(),
+                        arrayOf(likeArg, likeArg, limit.toString()),
+                    ).use { cur ->
+                        while (cur.moveToNext()) {
+                            addSearchResultRow(cur, seenKeys, results)
+                        }
                     }
                 }
             }
 
-            // 3. Direct search on pages (extracted_text / ocr_text) for Windows DBs without chunk duplication
+            // 4. Layer B Metadata match (FTS5 first, LIKE fallback on small documents table)
             if (results.size < limit) {
-                db.rawQuery(
-                    """
-                    SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
-                           p.page_number, NULL, NULL,
-                           CASE WHEN length(trim(p.ocr_text)) > 0 THEN p.ocr_text ELSE p.extracted_text END,
-                           CASE WHEN length(trim(p.ocr_text)) > 0 THEN 'OCR' ELSE 'TEXT' END,
-                           COALESCE(d.is_missing, 0)
-                    FROM pages p
-                    JOIN documents d ON d.id = p.document_id
-                    WHERE p.ocr_text LIKE ? OR p.extracted_text LIKE ?
-                    ORDER BY p.page_number ASC
-                    LIMIT ?
-                    """.trimIndent(),
-                    arrayOf(likeArg, likeArg, (limit - results.size).toString()),
-                ).use { cur ->
-                    while (cur.moveToNext()) {
-                        addSearchResultRow(cur, seenKeys, results)
+                var metaFtsAdded = false
+                if (ftsTokens.isNotEmpty()) {
+                    val ftsMatch = ftsTokens.joinToString(" ") { "$it*" }
+                    runCatching {
+                        db.rawQuery(
+                            """
+                            SELECT d.id, d.title, COALESCE(d.author, 'Tidak Diketahui'), d.format, d.relative_path,
+                                   d.total_pages, d.ocr_pages, d.extracted_pages, COALESCE(d.is_missing, 0)
+                            FROM documents_metadata_fts m
+                            JOIN documents d ON d.id = m.rowid
+                            WHERE documents_metadata_fts MATCH ?
+                            ORDER BY rank
+                            LIMIT ?
+                            """.trimIndent(),
+                            arrayOf(ftsMatch, (limit - results.size).toString()),
+                        ).use { cur ->
+                            while (cur.moveToNext()) {
+                                metaFtsAdded = true
+                                val docId = cur.getLong(0)
+                                val rel = cur.getString(4)
+                                val fileName = rel.substringAfterLast('/').substringAfterLast('\\')
+                                val key = "$docId-1-METADATA"
+                                if (seenKeys.add(key)) {
+                                    val totalP = cur.getInt(5)
+                                    val ocrP = cur.getInt(6)
+                                    val extP = cur.getInt(7)
+                                    results.add(
+                                        AndroidSearchResult(
+                                            documentId = docId,
+                                            title = cur.getString(1),
+                                            fileName = fileName,
+                                            author = cur.getString(2),
+                                            format = cur.getString(3),
+                                            relativePath = rel,
+                                            pageNumber = 1,
+                                            chapterTitle = null,
+                                            sectionIdentifier = null,
+                                            snippet = "Kecocokan metadata ($fileName) · $extP teks + $ocrP OCR dari $totalP hal.",
+                                            matchType = "METADATA",
+                                            isMissing = cur.getInt(8) == 1,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            }
-
-            // 4. Layer B Metadata fallback (title / author / relative path)
-            if (results.size < limit) {
-                db.rawQuery(
-                    """
-                    SELECT id, title, COALESCE(author, 'Tidak Diketahui'), format, relative_path,
-                           total_pages, ocr_pages, extracted_pages, COALESCE(is_missing, 0)
-                    FROM documents
-                    WHERE title LIKE ? OR relative_path LIKE ? OR COALESCE(author, '') LIKE ?
-                    ORDER BY id DESC
-                    LIMIT ?
-                    """.trimIndent(),
-                    arrayOf(likeArg, likeArg, likeArg, (limit - results.size).toString()),
-                ).use { cur ->
-                    while (cur.moveToNext()) {
-                        val docId = cur.getLong(0)
-                        val rel = cur.getString(4)
-                        val fileName = rel.substringAfterLast('/').substringAfterLast('\\')
-                        val key = "$docId-1-METADATA"
-                        if (seenKeys.add(key)) {
-                            val totalP = cur.getInt(5)
-                            val ocrP = cur.getInt(6)
-                            val extP = cur.getInt(7)
-                            results.add(
-                                AndroidSearchResult(
-                                    documentId = docId,
-                                    title = cur.getString(1),
-                                    fileName = fileName,
-                                    author = cur.getString(2),
-                                    format = cur.getString(3),
-                                    relativePath = rel,
-                                    pageNumber = 1,
-                                    chapterTitle = null,
-                                    sectionIdentifier = null,
-                                    snippet = "Kecocokan metadata ($fileName) · $extP teks + $ocrP OCR dari $totalP hal.",
-                                    matchType = "METADATA",
-                                    isMissing = cur.getInt(8) == 1,
-                                ),
-                            )
+                if (!metaFtsAdded && results.size < limit) {
+                    db.rawQuery(
+                        """
+                        SELECT id, title, COALESCE(author, 'Tidak Diketahui'), format, relative_path,
+                               total_pages, ocr_pages, extracted_pages, COALESCE(is_missing, 0)
+                        FROM documents
+                        WHERE title LIKE ? OR relative_path LIKE ? OR COALESCE(author, '') LIKE ?
+                        ORDER BY id DESC
+                        LIMIT ?
+                        """.trimIndent(),
+                        arrayOf(likeArg, likeArg, likeArg, (limit - results.size).toString()),
+                    ).use { cur ->
+                        while (cur.moveToNext()) {
+                            val docId = cur.getLong(0)
+                            val rel = cur.getString(4)
+                            val fileName = rel.substringAfterLast('/').substringAfterLast('\\')
+                            val key = "$docId-1-METADATA"
+                            if (seenKeys.add(key)) {
+                                val totalP = cur.getInt(5)
+                                val ocrP = cur.getInt(6)
+                                val extP = cur.getInt(7)
+                                results.add(
+                                    AndroidSearchResult(
+                                        documentId = docId,
+                                        title = cur.getString(1),
+                                        fileName = fileName,
+                                        author = cur.getString(2),
+                                        format = cur.getString(3),
+                                        relativePath = rel,
+                                        pageNumber = 1,
+                                        chapterTitle = null,
+                                        sectionIdentifier = null,
+                                        snippet = "Kecocokan metadata ($fileName) · $extP teks + $ocrP OCR dari $totalP hal.",
+                                        matchType = "METADATA",
+                                        isMissing = cur.getInt(8) == 1,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }

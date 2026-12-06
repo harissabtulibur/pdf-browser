@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -77,7 +79,8 @@ data class EpubChapterEntry(
 
 private data class ParsedEpubBook(
     val chapters: List<EpubChapterEntry>,
-    val resources: Map<String, ByteArray>,
+    val cacheDir: File,
+    val fileIndexLower: Map<String, File>,
 )
 
 /**
@@ -118,7 +121,7 @@ fun InternalEpubReaderScreen(
         isLoading = true
         loadError = null
         val result = withContext(Dispatchers.IO) {
-            runCatching { loadEpubBook(context, sourcePathOrUri) }
+            runCatching { loadEpubBook(context, documentId, sourcePathOrUri) }
         }
         result.onSuccess { book ->
             parsedBook = book
@@ -306,7 +309,8 @@ fun InternalEpubReaderScreen(
                     EpubOfflineWebView(
                         html = html,
                         baseUrl = baseUrl,
-                        resources = book.resources,
+                        cacheDir = book.cacheDir,
+                        fileIndexLower = book.fileIndexLower,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -408,10 +412,21 @@ fun InternalEpubReaderScreen(
 private fun EpubOfflineWebView(
     html: String,
     baseUrl: String,
-    resources: Map<String, ByteArray>,
+    cacheDir: File,
+    fileIndexLower: Map<String, File>,
     modifier: Modifier = Modifier,
 ) {
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                webViewRef.value?.stopLoading()
+                webViewRef.value?.destroy()
+                webViewRef.value = null
+            }
+        }
+    }
 
     AndroidView(
         modifier = modifier,
@@ -436,13 +451,21 @@ private fun EpubOfflineWebView(
                         if (!host.equals("epub.local", ignoreCase = true)) {
                             return emptyDeniedResponse()
                         }
-                        val path = URLDecoder.decode(url.path.orEmpty().trimStart('/'), "UTF-8")
+                        val rawPath = url.path.orEmpty().trimStart('/')
+                        val path = runCatching { URLDecoder.decode(rawPath, "UTF-8") }
+                            .getOrDefault(rawPath)
                             .replace("\\", "/")
-                        val bytes = resources[path]
-                            ?: resources.entries.firstOrNull { it.key.equals(path, ignoreCase = true) }?.value
-                            ?: return emptyDeniedResponse()
+                            .trimStart('/')
+                        if (path.contains("..")) return emptyDeniedResponse()
+                        val exact = File(cacheDir, path)
+                        val target = when {
+                            exact.isFile -> exact
+                            else -> fileIndexLower[path.lowercase()]
+                        } ?: return emptyDeniedResponse()
                         val mime = guessMimeType(path)
-                        return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(bytes))
+                        return runCatching {
+                            WebResourceResponse(mime, "utf-8", BufferedInputStream(FileInputStream(target), 32 * 1024))
+                        }.getOrElse { emptyDeniedResponse() }
                     }
 
                     override fun shouldOverrideUrlLoading(
@@ -478,15 +501,22 @@ private fun guessMimeType(path: String): String {
     }
 }
 
+private fun resolveBookFile(book: ParsedEpubBook, relPath: String): File? {
+    val clean = relPath.replace("\\", "/").trimStart('/')
+    val direct = File(book.cacheDir, clean)
+    if (direct.isFile) return direct
+    return book.fileIndexLower[clean.lowercase()]
+}
+
 private fun buildThemedChapterHtml(
     book: ParsedEpubBook,
     chapter: EpubChapterEntry,
     theme: String,
     fontSizePx: Int,
 ): String {
-    val rawBytes = book.resources[chapter.href]
-        ?: book.resources.entries.firstOrNull { it.key.equals(chapter.href, ignoreCase = true) }?.value
-    val rawHtml = rawBytes?.toString(Charsets.UTF_8) ?: "<p>Isi bab tidak ditemukan (${chapter.href}).</p>"
+    val rawFile = resolveBookFile(book, chapter.href)
+    val rawHtml = runCatching { rawFile?.readText(Charsets.UTF_8) }.getOrNull()
+        ?: "<p>Isi bab tidak ditemukan (${chapter.href}).</p>"
     val bg = when (theme) {
         "dark" -> "#0f172a"
         "sepia" -> "#f6efde"
@@ -526,8 +556,30 @@ private fun buildThemedChapterHtml(
     }
 }
 
-private fun loadEpubBook(context: Context, sourcePathOrUri: String): ParsedEpubBook {
-    val resources = mutableMapOf<String, ByteArray>()
+private fun cleanupOtherEpubCaches(cacheRoot: File, keepDirName: String) {
+    val stale = cacheRoot.listFiles()?.filter { child ->
+        child.isDirectory && child.name.startsWith("epub_cache_") && child.name != keepDirName
+    }.orEmpty()
+    if (stale.isEmpty()) return
+    Thread {
+        stale.forEach { dir -> runCatching { dir.deleteRecursively() } }
+    }.apply {
+        isDaemon = true
+        name = "uol-epub-cache-clean"
+        start()
+    }
+}
+
+private fun loadEpubBook(context: Context, documentId: Long, sourcePathOrUri: String): ParsedEpubBook {
+    val cacheName = "epub_cache_$documentId"
+    cleanupOtherEpubCaches(context.cacheDir, cacheName)
+    val bookCacheDir = File(context.cacheDir, cacheName).apply {
+        if (exists()) deleteRecursively()
+        mkdirs()
+    }
+    val cacheCanonical = bookCacheDir.canonicalPath
+    val fileIndexLower = mutableMapOf<String, File>()
+
     val inputStream = if (sourcePathOrUri.startsWith("content://")) {
         context.contentResolver.openInputStream(Uri.parse(sourcePathOrUri))
             ?: throw IllegalStateException("Tidak dapat membuka berkas EPUB dari SAF URI.")
@@ -539,14 +591,27 @@ private fun loadEpubBook(context: Context, sourcePathOrUri: String): ParsedEpubB
         FileInputStream(file)
     }
 
+    val copyBuf = ByteArray(64 * 1024)
     inputStream.use { raw ->
-        ZipInputStream(raw.buffered()).use { zis ->
+        ZipInputStream(BufferedInputStream(raw, 64 * 1024)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
                     val normalized = entry.name.replace("\\", "/").trimStart('/')
-                    if (!normalized.contains("..")) {
-                        resources[normalized] = zis.readBytes()
+                    if (!normalized.contains("..") && normalized.isNotBlank()) {
+                        val outFile = File(bookCacheDir, normalized)
+                        val outCanonical = outFile.canonicalPath
+                        if (outCanonical.startsWith(cacheCanonical + File.separator)) {
+                            outFile.parentFile?.mkdirs()
+                            outFile.outputStream().buffered(64 * 1024).use { out ->
+                                while (true) {
+                                    val r = zis.read(copyBuf)
+                                    if (r < 0) break
+                                    if (r > 0) out.write(copyBuf, 0, r)
+                                }
+                            }
+                            fileIndexLower[normalized.lowercase()] = outFile
+                        }
                     }
                 }
                 zis.closeEntry()
@@ -555,20 +620,22 @@ private fun loadEpubBook(context: Context, sourcePathOrUri: String): ParsedEpubB
         }
     }
 
-    val containerBytes = resources["META-INF/container.xml"]
-    val opfPath = if (containerBytes != null) {
-        parseOpfPathFromContainer(containerBytes)
+    val containerFile = fileIndexLower["meta-inf/container.xml"]
+    val opfPath = if (containerFile != null && containerFile.isFile) {
+        parseOpfPathFromContainer(containerFile.readBytes())
     } else {
-        resources.keys.firstOrNull { it.endsWith(".opf", ignoreCase = true) }
+        fileIndexLower.keys.firstOrNull { it.endsWith(".opf", ignoreCase = true) }
     } ?: throw IllegalStateException("Struktur META-INF/container.xml / OPF tidak ditemukan dalam EPUB.")
 
     val opfDir = opfPath.substringBeforeLast('/', "")
-    val opfBytes = resources[opfPath]
-        ?: throw IllegalStateException("Berkas OPF ($opfPath) tidak ditemukan.")
+    val opfFile = fileIndexLower[opfPath.lowercase()] ?: File(bookCacheDir, opfPath)
+    if (!opfFile.isFile) {
+        throw IllegalStateException("Berkas OPF ($opfPath) tidak ditemukan.")
+    }
 
-    val chapters = parseSpineFromOpf(opfBytes, opfDir, resources)
+    val chapters = parseSpineFromOpf(opfFile.readBytes(), opfDir, fileIndexLower)
     if (chapters.isEmpty()) {
-        val fallbackHtml = resources.keys
+        val fallbackHtml = fileIndexLower.keys
             .filter { it.endsWith(".xhtml", true) || it.endsWith(".html", true) || it.endsWith(".htm", true) }
             .sorted()
             .mapIndexed { idx, path ->
@@ -577,9 +644,9 @@ private fun loadEpubBook(context: Context, sourcePathOrUri: String): ParsedEpubB
         if (fallbackHtml.isEmpty()) {
             throw IllegalStateException("Tidak ada konten HTML/XHTML yang dapat ditampilkan di EPUB.")
         }
-        return ParsedEpubBook(fallbackHtml, resources)
+        return ParsedEpubBook(fallbackHtml, bookCacheDir, fileIndexLower)
     }
-    return ParsedEpubBook(chapters, resources)
+    return ParsedEpubBook(chapters, bookCacheDir, fileIndexLower)
 }
 
 private fun parseOpfPathFromContainer(bytes: ByteArray): String? {
@@ -600,7 +667,7 @@ private fun parseOpfPathFromContainer(bytes: ByteArray): String? {
 private fun parseSpineFromOpf(
     opfBytes: ByteArray,
     opfDir: String,
-    resources: Map<String, ByteArray>,
+    fileIndexLower: Map<String, File>,
 ): List<EpubChapterEntry> {
     val manifestHrefs = mutableMapOf<String, String>()
     val manifestMedia = mutableMapOf<String, String>()
@@ -642,10 +709,11 @@ private fun parseSpineFromOpf(
     val tocTitles = mutableMapOf<String, String>()
     val ncxPath = ncxId?.let { manifestHrefs[it] }
         ?: manifestHrefs.values.firstOrNull { it.endsWith(".ncx", ignoreCase = true) }
-    if (ncxPath != null && resources[ncxPath] != null) {
+    val ncxFile = ncxPath?.let { fileIndexLower[it.lowercase()] }
+    if (ncxPath != null && ncxFile != null && ncxFile.isFile) {
         val ncxDir = ncxPath.substringBeforeLast('/', "")
         runCatching {
-            parseNcxTitles(resources[ncxPath]!!, ncxDir, tocTitles)
+            parseNcxTitles(ncxFile.readBytes(), ncxDir, tocTitles)
         }
     }
 

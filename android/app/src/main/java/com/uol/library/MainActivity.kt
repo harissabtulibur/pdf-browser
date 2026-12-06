@@ -48,6 +48,8 @@ import com.uol.library.ui.AndroidNavSection
 import com.uol.library.ui.LibraryShellScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -149,9 +151,11 @@ class MainActivity : ComponentActivity() {
 
             var backupInspection by remember { mutableStateOf<UolBackupInspection?>(null) }
             var isInspectingBackup by remember { mutableStateOf(false) }
+            var inspectionProgressText by remember { mutableStateOf<String?>(null) }
             var isImportingBackup by remember { mutableStateOf(false) }
             var importReport by remember { mutableStateOf<UolBackupImportReport?>(null) }
             var relinkReport by remember { mutableStateOf<SafRelinkReport?>(null) }
+            var searchJob by remember { mutableStateOf<Job?>(null) }
 
             val ocrProgress by ocrEngine.progress.collectAsState()
 
@@ -168,9 +172,11 @@ class MainActivity : ComponentActivity() {
                     val nextDocs = runCatching {
                         repository.listDocuments(onlyUnindexed = false, fallbackResolver = resolveLocalPath)
                     }.getOrDefault(emptyList())
-                    val nextUnindexed = runCatching {
-                        repository.listDocuments(onlyUnindexed = true, fallbackResolver = resolveLocalPath)
-                    }.getOrDefault(emptyList())
+                    val nextUnindexed = nextDocs.filter {
+                        it.pendingPages > 0 ||
+                            it.failedOcrPages > 0 ||
+                            (it.indexingStatus != "COMPLETED" && it.indexingStatus != "TEXT_AVAILABLE")
+                    }
                     val nextFolders = runCatching { repository.listFolders() }.getOrDefault(emptyList())
                     val nextBookmarks = runCatching { repository.listBookmarks() }.getOrDefault(emptyList())
                     val nextNotes = runCatching { repository.listNotes() }.getOrDefault(emptyList())
@@ -283,17 +289,39 @@ class MainActivity : ComponentActivity() {
                 if (uri == null) return@rememberLauncherForActivityResult
                 scope.launch {
                     isInspectingBackup = true
+                    inspectionProgressText = "Membuka berkas paket..."
                     importReport = null
                     relinkReport = null
-                    val fileName = resolveDisplayName(uri)
-                    val insp = withContext(Dispatchers.IO) {
-                        backupImporter.inspectBackupPackage(uri, fileName)
-                    }
-                    backupInspection = insp
-                    isInspectingBackup = false
                     activeSection = AndroidNavSection.IMPORT_BACKUP
-                    if (!insp.valid) {
-                        statusMessage = insp.errorMessage ?: "Paket .uolbackup tidak valid."
+                    try {
+                        val insp = withContext(Dispatchers.IO) {
+                            val fileName = resolveDisplayName(uri)
+                            backupImporter.inspectBackupPackage(uri, fileName) { step ->
+                                scope.launch(Dispatchers.Main) {
+                                    if (isInspectingBackup) {
+                                        inspectionProgressText = step
+                                    }
+                                }
+                            }
+                        }
+                        backupInspection = insp
+                        if (!insp.valid) {
+                            statusMessage = insp.errorMessage ?: "Paket .uolbackup tidak valid."
+                        }
+                    } catch (t: Throwable) {
+                        val msg = t.message ?: "Gagal membaca paket .uolbackup (${t.javaClass.simpleName})."
+                        backupInspection = UolBackupInspection(
+                            sourceUri = uri.toString(),
+                            sourceFileName = "backup.uolbackup",
+                            stagingDirPath = "",
+                            stagedDbPath = "",
+                            valid = false,
+                            errorMessage = msg,
+                        )
+                        statusMessage = msg
+                    } finally {
+                        isInspectingBackup = false
+                        inspectionProgressText = null
                     }
                 }
             }
@@ -465,15 +493,22 @@ class MainActivity : ComponentActivity() {
                         searchQuery = query,
                         onSearchQueryChange = { next ->
                             query = next
-                            scope.launch {
-                                val nextRes = withContext(Dispatchers.IO) {
-                                    if (next.trim().length < 2) emptyList() else repository.searchLibrary(next)
+                            searchJob?.cancel()
+                            if (next.trim().length < 2) {
+                                searchResults = emptyList()
+                            } else {
+                                searchJob = scope.launch {
+                                    delay(280)
+                                    val nextRes = withContext(Dispatchers.IO) {
+                                        repository.searchLibrary(next)
+                                    }
+                                    searchResults = nextRes
                                 }
-                                searchResults = nextRes
                             }
                         },
                         onSubmitSearch = { submitted ->
-                            scope.launch {
+                            searchJob?.cancel()
+                            searchJob = scope.launch {
                                 val nextRes = withContext(Dispatchers.IO) {
                                     repository.searchLibrary(submitted)
                                 }
@@ -507,6 +542,7 @@ class MainActivity : ComponentActivity() {
                         safTreeUriString = safTreeUriString,
                         backupInspection = backupInspection,
                         isInspectingBackup = isInspectingBackup,
+                        inspectionProgressText = inspectionProgressText,
                         isImportingBackup = isImportingBackup,
                         importReport = importReport,
                         relinkReport = relinkReport,
@@ -527,13 +563,25 @@ class MainActivity : ComponentActivity() {
                             val safUri = safTreeUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
                             scope.launch {
                                 isImportingBackup = true
-                                val report = withContext(Dispatchers.IO) {
-                                    backupImporter.executeImport(insp, mode, safUri)
+                                try {
+                                    val report = withContext(Dispatchers.IO) {
+                                        backupImporter.executeImport(insp, mode, safUri)
+                                    }
+                                    importReport = report
+                                    refreshAllLibraryState()
+                                    statusMessage = report.message
+                                } catch (t: Throwable) {
+                                    val msg = t.message ?: "Gagal menjalankan impor (${t.javaClass.simpleName})."
+                                    importReport = UolBackupImportReport(
+                                        ok = false,
+                                        mode = mode,
+                                        exportScope = insp.exportScope,
+                                        message = msg,
+                                    )
+                                    statusMessage = msg
+                                } finally {
+                                    isImportingBackup = false
                                 }
-                                importReport = report
-                                isImportingBackup = false
-                                refreshAllLibraryState()
-                                statusMessage = report.message
                             }
                         },
                         onRelinkFolder = triggerRelink,
@@ -616,7 +664,7 @@ class MainActivity : ComponentActivity() {
                                             val pfd = ocrEngine.openReadOnlyDescriptor(task.sourceUriOrPath)
                                                 ?: throw IllegalStateException("File tidak ditemukan: ${task.relativePath}")
                                             pfd.use {
-                                                ocrEngine.recognizePdfPage(it, task.pageNumber, ocrLanguage, 200)
+                                                ocrEngine.recognizePdfPage(it, task.pageNumber, ocrLanguage, 160)
                                             }
                                         },
                                         onProgress = { processed, ok, fail, current ->
@@ -645,6 +693,7 @@ class MainActivity : ComponentActivity() {
                                 } catch (_: CancellationException) {
                                     // Handled cleanly via markRemainingJobsCancelled
                                 } finally {
+                                    ocrEngine.closeSession()
                                     refreshAllLibraryState()
                                 }
                             }
@@ -654,6 +703,7 @@ class MainActivity : ComponentActivity() {
                         onResumeOcr = { ocrEngine.requestResume() },
                         onCancelOcr = {
                             ocrEngine.requestCancel()
+                            ocrEngine.closeSession()
                             lifecycleScope.launch(Dispatchers.IO) {
                                 repository.markRemainingJobsCancelled()
                                 refreshAllLibraryState()
@@ -665,6 +715,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::ocrEngine.isInitialized) {
+            ocrEngine.trimMemory()
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         if (::repository.isInitialized) {
@@ -672,6 +729,13 @@ class MainActivity : ComponentActivity() {
                 repository.checkpointWal()
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (::ocrEngine.isInitialized) {
+            ocrEngine.closeSession()
+        }
+        super.onDestroy()
     }
 
     private fun resolveDisplayName(uri: Uri): String {

@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -132,10 +133,10 @@ fun InternalPdfReaderScreen(
                         val count = renderer.pageCount.coerceAtLeast(1)
                         val clampedPage = currentPage.coerceIn(1, count)
                         renderer.openPage(clampedPage - 1).use { page ->
-                            val baseScale = 2.0f * zoomScale.coerceIn(0.75f, 2.5f)
+                            val baseScale = 1.6f * zoomScale.coerceIn(0.75f, 2.25f)
                             val rawW = (page.width * baseScale).toInt().coerceAtLeast(1)
                             val rawH = (page.height * baseScale).toInt().coerceAtLeast(1)
-                            val maxDim = 2400
+                            val maxDim = if (zoomScale > 1.25f) 2048 else 1600
                             val ratio = minOf(1f, maxDim.toFloat() / maxOf(rawW, rawH).toFloat())
                             val w = (rawW * ratio).toInt().coerceAtLeast(1)
                             val h = (rawH * ratio).toInt().coerceAtLeast(1)
@@ -160,6 +161,13 @@ fun InternalPdfReaderScreen(
             renderError = err.message ?: "Gagal merender halaman PDF."
         }
         isLoading = false
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            renderedBitmap?.recycle()
+            renderedBitmap = null
+        }
     }
 
     Scaffold(

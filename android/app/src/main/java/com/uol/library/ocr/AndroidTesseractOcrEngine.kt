@@ -64,6 +64,9 @@ class AndroidTesseractOcrEngine(private val context: Context) {
     val progress: StateFlow<AndroidOcrProgress> = _progress.asStateFlow()
 
     private var activeJob: Job? = null
+    private val tessLock = Any()
+    private var cachedTess: TessBaseAPI? = null
+    private var cachedTessLang: String? = null
 
     /**
      * Copies bundled ind.traineddata / eng.traineddata from APK assets/tessdata/ once to
@@ -170,7 +173,7 @@ class AndroidTesseractOcrEngine(private val context: Context) {
         pfd: ParcelFileDescriptor,
         pageNumber: Int,
         language: String = "ind+eng",
-        dpi: Int = 200,
+        dpi: Int = 160,
     ): String = withContext(Dispatchers.Default) {
         currentCoroutineContext().ensureActive()
         val caps = ensureTessdataExtracted()
@@ -192,7 +195,7 @@ class AndroidTesseractOcrEngine(private val context: Context) {
             renderer.openPage(zeroBasedIndex).use { page ->
                 val rawWidth = (page.width * scale).toInt().coerceAtLeast(1)
                 val rawHeight = (page.height * scale).toInt().coerceAtLeast(1)
-                val maxEdge = 2400
+                val maxEdge = 1800
                 val ratio = minOf(1f, maxEdge.toFloat() / maxOf(rawWidth, rawHeight).toFloat())
                 val width = (rawWidth * ratio).toInt().coerceAtLeast(1)
                 val height = (rawHeight * ratio).toInt().coerceAtLeast(1)
@@ -221,18 +224,43 @@ class AndroidTesseractOcrEngine(private val context: Context) {
         }.getOrNull()
     }
 
+    fun closeSession() {
+        synchronized(tessLock) {
+            runCatching { cachedTess?.recycle() }
+            cachedTess = null
+            cachedTessLang = null
+        }
+    }
+
+    fun trimMemory() {
+        if (_progress.value.state != AndroidOcrRunState.RUNNING) {
+            closeSession()
+        }
+    }
+
     private fun runTesseractOnBitmap(bitmap: Bitmap, lang: String): String {
-        val tess = TessBaseAPI()
-        return try {
-            val initialized = tess.init(tessBaseDir.absolutePath, lang)
-            if (!initialized) {
-                throw IllegalStateException("Gagal menginisialisasi Tesseract4Android untuk bahasa: $lang")
+        synchronized(tessLock) {
+            var tess = cachedTess
+            if (tess == null || cachedTessLang != lang) {
+                runCatching { tess?.recycle() }
+                tess = TessBaseAPI()
+                val initialized = tess.init(tessBaseDir.absolutePath, lang)
+                if (!initialized) {
+                    runCatching { tess.recycle() }
+                    cachedTess = null
+                    cachedTessLang = null
+                    throw IllegalStateException("Gagal menginisialisasi Tesseract4Android untuk bahasa: $lang")
+                }
+                tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
+                cachedTess = tess
+                cachedTessLang = lang
             }
-            tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
-            tess.setImage(bitmap)
-            (tess.getUTF8Text() ?: "").trim()
-        } finally {
-            runCatching { tess.recycle() }
+            return try {
+                tess.setImage(bitmap)
+                (tess.getUTF8Text() ?: "").trim()
+            } finally {
+                runCatching { tess.clear() }
+            }
         }
     }
 

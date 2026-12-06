@@ -4,12 +4,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
+import android.util.JsonReader
+import android.util.JsonToken
 import androidx.documentfile.provider.DocumentFile
-import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipInputStream
@@ -109,6 +112,7 @@ class UolBackupImporter(
                 if (backupFile.exists()) {
                     deleteDbWithWal(repository.dbFile)
                     backupFile.copyTo(repository.dbFile, overwrite = true)
+                    repository.invalidateSchemaCache()
                     journalFile.delete()
                     return@runCatching "Pemulihan otomatis: database dikembalikan ke backup sebelum impor yang terputus."
                 }
@@ -118,14 +122,20 @@ class UolBackupImporter(
         }.getOrNull()
     }
 
-    fun inspectBackupPackage(uri: Uri, sourceFileName: String): UolBackupInspection {
-        cleanupOldStagingDirs()
-        val stageDir = File(context.cacheDir, "uol_stage_${UUID.randomUUID().toString().take(8)}").apply {
+    fun inspectBackupPackage(
+        uri: Uri,
+        sourceFileName: String,
+        onProgress: (String) -> Unit = {},
+    ): UolBackupInspection {
+        val stageName = "uol_stage_${UUID.randomUUID().toString().take(8)}"
+        cleanupOldStagingDirs(excludeName = stageName)
+        val stageDir = File(context.cacheDir, stageName).apply {
             mkdirs()
         }
         val stageCanonical = stageDir.canonicalPath
 
         try {
+            onProgress("Membuka paket $sourceFileName...")
             val stream = context.contentResolver.openInputStream(uri)
                 ?: return UolBackupInspection(
                     sourceUri = uri.toString(),
@@ -137,8 +147,11 @@ class UolBackupImporter(
                 )
 
             var entryCount = 0
+            var totalExtractedBytes = 0L
+            var lastReportedBytes = 0L
+            val copyBuf = ByteArray(256 * 1024)
             stream.use { rawIn ->
-                ZipInputStream(rawIn.buffered()).use { zis ->
+                ZipInputStream(BufferedInputStream(rawIn, 256 * 1024)).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         entryCount++
@@ -155,8 +168,21 @@ class UolBackupImporter(
                             outFile.mkdirs()
                         } else {
                             outFile.parentFile?.mkdirs()
-                            outFile.outputStream().use { out ->
-                                zis.copyTo(out)
+                            val shortName = rawName.substringAfterLast('/')
+                            outFile.outputStream().buffered(256 * 1024).use { out ->
+                                while (true) {
+                                    val read = zis.read(copyBuf)
+                                    if (read < 0) break
+                                    if (read > 0) {
+                                        out.write(copyBuf, 0, read)
+                                        totalExtractedBytes += read
+                                        if (totalExtractedBytes - lastReportedBytes >= 8L * 1024L * 1024L) {
+                                            lastReportedBytes = totalExtractedBytes
+                                            val mb = totalExtractedBytes / (1024L * 1024L)
+                                            onProgress("Mengekstrak $shortName ($mb MB)...")
+                                        }
+                                    }
+                                }
                             }
                         }
                         zis.closeEntry()
@@ -232,6 +258,13 @@ class UolBackupImporter(
                 )
             }
 
+            onProgress("Membaca header dan metadata paket...")
+            var infoDocCount = -1
+            var infoFolderCount = -1
+            var infoOcrPageCount = -1
+            var infoBookmarkCount = -1
+            var infoNoteCount = -1
+            var infoHistoryCount = -1
             if (infoFile.exists()) {
                 val iJson = JSONObject(infoFile.readText(Charsets.UTF_8))
                 libraryName = iJson.optString("library_name", libraryName)
@@ -246,6 +279,12 @@ class UolBackupImporter(
                 if (includesOcrFlag == null && iJson.has("includes_ocr_and_index")) {
                     includesOcrFlag = iJson.optBoolean("includes_ocr_and_index")
                 }
+                if (iJson.has("document_count")) infoDocCount = iJson.optInt("document_count", -1)
+                if (iJson.has("folder_count")) infoFolderCount = iJson.optInt("folder_count", -1)
+                if (iJson.has("ocr_pages_count")) infoOcrPageCount = iJson.optInt("ocr_pages_count", -1)
+                if (iJson.has("bookmark_count")) infoBookmarkCount = iJson.optInt("bookmark_count", -1)
+                if (iJson.has("note_count")) infoNoteCount = iJson.optInt("note_count", -1)
+                if (iJson.has("history_count")) infoHistoryCount = iJson.optInt("history_count", -1)
             }
 
             var includesFiles = includesFilesFlag ?: (headerScope.ifBlank { "full" } == "full")
@@ -253,52 +292,58 @@ class UolBackupImporter(
             var includedFilesCount = 0
             var totalManifestSize = 0L
             if (manifestFile.exists()) {
-                val mJson = JSONObject(manifestFile.readText(Charsets.UTF_8))
-                if (headerScope.isBlank()) headerScope = mJson.optString("export_scope", "full")
-                if (expectedDbSha.isBlank()) expectedDbSha = mJson.optString("db_sha256", "")
-                if (mJson.has("includes_files")) {
-                    includesFiles = mJson.optBoolean("includes_files", includesFiles)
+                onProgress("Memeriksa manifest dokumen...")
+                val manifestSummary = streamParseManifest(
+                    manifestFile = manifestFile,
+                    docsRoot = docsRoot,
+                    defaultIncludesFiles = includesFiles,
+                    defaultIncludesOcr = includesOcrAndIndex,
+                )
+                if (manifestSummary.missingRelativePath != null) {
+                    return UolBackupInspection(
+                        sourceUri = uri.toString(),
+                        sourceFileName = sourceFileName,
+                        stagingDirPath = stageDir.absolutePath,
+                        stagedDbPath = stagedDb.absolutePath,
+                        valid = false,
+                        errorMessage = "Berkas terpaket hilang dari arsip: documents/${manifestSummary.missingRelativePath}",
+                    )
                 }
-                if (mJson.has("includes_ocr_and_index")) {
-                    includesOcrAndIndex = mJson.optBoolean("includes_ocr_and_index", includesOcrAndIndex)
+                if (manifestSummary.corruptRelativePath != null) {
+                    return UolBackupInspection(
+                        sourceUri = uri.toString(),
+                        sourceFileName = sourceFileName,
+                        stagingDirPath = stageDir.absolutePath,
+                        stagedDbPath = stagedDb.absolutePath,
+                        valid = false,
+                        errorMessage = "Checksum SHA-256 tidak cocok untuk berkas: ${manifestSummary.corruptRelativePath} (arsip korup).",
+                    )
                 }
-                val filesArr = mJson.optJSONArray("files") ?: JSONArray()
-                for (i in 0 until filesArr.length()) {
-                    val obj = filesArr.optJSONObject(i) ?: continue
-                    val inPkg = obj.optBoolean("included_in_package", includesFiles)
-                    val rel = obj.optString("relative_path", "").replace("\\", "/")
-                    val size = obj.optLong("file_size", 0L)
-                    totalManifestSize += size
-                    if (inPkg && rel.isNotBlank()) {
-                        includedFilesCount++
-                        val expectedSha = obj.optString("file_hash", "")
-                        val pkgFile = File(docsRoot, rel)
-                        if (!pkgFile.exists()) {
-                            return UolBackupInspection(
-                                sourceUri = uri.toString(),
-                                sourceFileName = sourceFileName,
-                                stagingDirPath = stageDir.absolutePath,
-                                stagedDbPath = stagedDb.absolutePath,
-                                valid = false,
-                                errorMessage = "Berkas terpaket hilang dari arsip: documents/$rel",
-                            )
-                        }
-                        if (expectedSha.length == 64 && !sha256Hex(pkgFile).equals(expectedSha, ignoreCase = true)) {
-                            return UolBackupInspection(
-                                sourceUri = uri.toString(),
-                                sourceFileName = sourceFileName,
-                                stagingDirPath = stageDir.absolutePath,
-                                stagedDbPath = stagedDb.absolutePath,
-                                valid = false,
-                                errorMessage = "Checksum SHA-256 tidak cocok untuk berkas: $rel (arsip korup).",
-                            )
-                        }
-                    }
+                if (headerScope.isBlank() && manifestSummary.exportScope.isNotBlank()) {
+                    headerScope = manifestSummary.exportScope
                 }
+                if (expectedDbSha.isBlank() && manifestSummary.dbSha256.isNotBlank()) {
+                    expectedDbSha = manifestSummary.dbSha256
+                }
+                if (manifestSummary.includesFiles != null) {
+                    includesFiles = manifestSummary.includesFiles
+                }
+                if (manifestSummary.includesOcrAndIndex != null) {
+                    includesOcrAndIndex = manifestSummary.includesOcrAndIndex
+                }
+                includedFilesCount = manifestSummary.includedFilesCount
+                totalManifestSize = manifestSummary.totalFileSizeBytes
             }
 
+            val dbSizeLabel = if (stagedDb.length() >= 1024L * 1024L) {
+                "${stagedDb.length() / (1024L * 1024L)} MB"
+            } else {
+                "${(stagedDb.length() / 1024L).coerceAtLeast(1)} KB"
+            }
+            onProgress("Memverifikasi SHA-256 database ($dbSizeLabel)...")
             val actualDbSha = sha256Hex(stagedDb)
-            val shaVerified = if (expectedDbSha.length == 64) {
+            val hasExpectedSha = expectedDbSha.length == 64
+            val shaVerified = if (hasExpectedSha) {
                 if (!actualDbSha.equals(expectedDbSha, ignoreCase = true)) {
                     return UolBackupInspection(
                         sourceUri = uri.toString(),
@@ -318,7 +363,7 @@ class UolBackupImporter(
                 if (docsRoot.exists() && docsRoot.walkTopDown().any { it.isFile }) "full" else "db_ocr_index"
             }
 
-            // Inspect SQLite tables & counts safely read-only
+            onProgress("Memeriksa struktur tabel SQLite...")
             var docCount = 0
             var folderCount = 0
             var pageCount = 0
@@ -328,13 +373,24 @@ class UolBackupImporter(
             var noteCount = 0
             var historyCount = 0
 
-            val db = SQLiteDatabase.openDatabase(stagedDb.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+            val db = SQLiteDatabase.openDatabase(
+                stagedDb.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            )
             try {
-                var integrityOk = false
-                db.rawQuery("PRAGMA quick_check(1);", null).use { cur ->
-                    if (cur.moveToFirst()) {
-                        integrityOk = cur.getString(0).equals("ok", ignoreCase = true)
+                // SHA-256 already proves library.db integrity byte-for-byte; only run slow PRAGMA quick_check when SHA-256 is absent.
+                var integrityOk = true
+                if (!hasExpectedSha) {
+                    integrityOk = false
+                    db.rawQuery("PRAGMA quick_check(1);", null).use { cur ->
+                        if (cur.moveToFirst()) {
+                            integrityOk = cur.getString(0)?.equals("ok", ignoreCase = true) == true
+                        }
                     }
+                } else {
+                    val masterCount = queryIntScalar(db, "SELECT COUNT(*) FROM sqlite_master")
+                    integrityOk = masterCount > 0
                 }
                 if (!integrityOk) {
                     return UolBackupInspection(
@@ -343,20 +399,24 @@ class UolBackupImporter(
                         stagingDirPath = stageDir.absolutePath,
                         stagedDbPath = stagedDb.absolutePath,
                         valid = false,
-                        errorMessage = "Pemeriksaan integritas SQLite (PRAGMA quick_check) gagal pada library.db.",
+                        errorMessage = "Pemeriksaan integritas SQLite gagal pada library.db.",
                     )
                 }
-                docCount = queryIntScalar(db, "SELECT COUNT(*) FROM documents")
-                folderCount = queryIntScalarSafe(db, "SELECT COUNT(*) FROM folders")
+                docCount = if (infoDocCount >= 0) infoDocCount else queryIntScalar(db, "SELECT COUNT(*) FROM documents")
+                folderCount = if (infoFolderCount >= 0) infoFolderCount else queryIntScalarSafe(db, "SELECT COUNT(*) FROM folders")
                 pageCount = queryIntScalarSafe(db, "SELECT COUNT(*) FROM pages")
-                ocrPageCount = queryIntScalarSafe(
-                    db,
-                    "SELECT COUNT(*) FROM pages WHERE ocr_status IN ('DONE', 'COMPLETED') OR length(trim(COALESCE(ocr_text, ''))) > 0",
-                )
+                ocrPageCount = if (infoOcrPageCount >= 0) {
+                    infoOcrPageCount
+                } else {
+                    queryIntScalarSafe(
+                        db,
+                        "SELECT COUNT(*) FROM pages WHERE ocr_status IN ('DONE', 'COMPLETED')",
+                    )
+                }
                 chunkCount = queryIntScalarSafe(db, "SELECT COUNT(*) FROM content_chunks")
-                bookmarkCount = queryIntScalarSafe(db, "SELECT COUNT(*) FROM bookmarks")
-                noteCount = queryIntScalarSafe(db, "SELECT COUNT(*) FROM notes")
-                historyCount = queryIntScalarSafe(db, "SELECT COUNT(*) FROM reading_history")
+                bookmarkCount = if (infoBookmarkCount >= 0) infoBookmarkCount else queryIntScalarSafe(db, "SELECT COUNT(*) FROM bookmarks")
+                noteCount = if (infoNoteCount >= 0) infoNoteCount else queryIntScalarSafe(db, "SELECT COUNT(*) FROM notes")
+                historyCount = if (infoHistoryCount >= 0) infoHistoryCount else queryIntScalarSafe(db, "SELECT COUNT(*) FROM reading_history")
             } finally {
                 db.close()
             }
@@ -386,7 +446,7 @@ class UolBackupImporter(
                 totalFileSizeBytes = totalManifestSize,
                 sha256Verified = shaVerified,
             )
-        } catch (ex: Exception) {
+        } catch (ex: Throwable) {
             runCatching { stageDir.deleteRecursively() }
             return UolBackupInspection(
                 sourceUri = uri.toString(),
@@ -394,7 +454,7 @@ class UolBackupImporter(
                 stagingDirPath = stageDir.absolutePath,
                 stagedDbPath = "",
                 valid = false,
-                errorMessage = ex.message ?: "Gagal memeriksa paket .uolbackup.",
+                errorMessage = ex.message ?: "Gagal memeriksa paket .uolbackup (${ex.javaClass.simpleName}).",
             )
         }
     }
@@ -469,6 +529,7 @@ class UolBackupImporter(
             if (mode == UolImportMode.NEW_LIBRARY) {
                 deleteDbWithWal(repository.dbFile)
                 stagedDbFile.copyTo(repository.dbFile, overwrite = true)
+                repository.invalidateSchemaCache()
                 repository.openWritableDatabase().use { db ->
                     db.beginTransaction()
                     try {
@@ -496,9 +557,9 @@ class UolBackupImporter(
                             "INSERT INTO settings (key, value) VALUES ('ocr_language', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                             arrayOf<Any>(preservedOcrLang),
                         )
-                        // Normalize backslashes in Windows relative paths
-                        db.execSQL("UPDATE documents SET relative_path = replace(relative_path, '\\', '/')")
-                        db.execSQL("UPDATE folders SET relative_path = replace(relative_path, '\\', '/')")
+                        // Normalize backslashes in Windows relative paths only when needed
+                        db.execSQL("UPDATE documents SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0")
+                        db.execSQL("UPDATE folders SET relative_path = replace(relative_path, '\\', '/') WHERE instr(relative_path, '\\') > 0")
                         repository.rebuildFtsIndexes(db)
 
                         docsImported = queryIntScalar(db, "SELECT COUNT(*) FROM documents")
@@ -592,12 +653,13 @@ class UolBackupImporter(
                 },
                 warnings = warnings,
             )
-        } catch (ex: Exception) {
+        } catch (ex: Throwable) {
             // Rollback cleanly to pre-import backup
             if (backupFile != null && backupFile.exists()) {
                 runCatching {
                     deleteDbWithWal(repository.dbFile)
                     backupFile.copyTo(repository.dbFile, overwrite = true)
+                    repository.invalidateSchemaCache()
                 }
             }
             clearJournal()
@@ -606,7 +668,7 @@ class UolBackupImporter(
                 mode = mode,
                 exportScope = inspection.exportScope,
                 backupPath = backupFile?.absolutePath,
-                message = "Impor dibatalkan dan database dikembalikan ke kondisi semula: ${ex.message}",
+                message = "Impor dibatalkan dan database dikembalikan ke kondisi semula: ${ex.message ?: ex.javaClass.simpleName}",
                 warnings = warnings,
             )
         }
@@ -624,6 +686,52 @@ class UolBackupImporter(
             emptyList()
         }
         val internalRoot = File(context.filesDir, "library_documents").apply { mkdirs() }
+        val internalFilesMap: Map<String, File> = if (internalRoot.list()?.isNotEmpty() == true) {
+            buildMap {
+                internalRoot.walkTopDown().filter { it.isFile }.forEach { f ->
+                    put(f.relativeTo(internalRoot).invariantSeparatorsPath.lowercase(), f)
+                }
+            }
+        } else {
+            emptyMap()
+        }
+
+        if (safFiles.isEmpty() && internalFilesMap.isEmpty()) {
+            var totalMissing = 0
+            repository.openWritableDatabase().use { db ->
+                db.beginTransaction()
+                try {
+                    db.execSQL(
+                        """
+                        INSERT INTO android_document_files (document_id, saf_tree_uri, link_status, file_hash, file_size, verified_at)
+                        SELECT id, ?, 'MISSING', COALESCE(file_hash, ''), COALESCE(file_size, 0), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                        FROM documents
+                        ON CONFLICT(document_id) DO UPDATE SET
+                            local_cache_path = NULL,
+                            saf_tree_uri = COALESCE(excluded.saf_tree_uri, android_document_files.saf_tree_uri),
+                            saf_doc_uri = NULL,
+                            link_status = 'MISSING',
+                            verified_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                        """.trimIndent(),
+                        arrayOf<Any?>(safTreeUri?.toString()),
+                    )
+                    db.execSQL("UPDATE documents SET is_missing = 1 WHERE COALESCE(is_missing, 0) != 1")
+                    totalMissing = queryIntScalar(db, "SELECT COUNT(*) FROM documents")
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            return SafRelinkReport(
+                scannedFiles = 0,
+                linkedCount = 0,
+                missingCount = totalMissing,
+                matchedByPath = 0,
+                matchedBySizeAndName = 0,
+                matchedByHash = 0,
+                matchedByNameOnly = 0,
+            )
+        }
 
         val byRelPath = safFiles.associateBy { it.relativePath.lowercase() }
         val byName = safFiles.groupBy { it.fileName.lowercase() }
@@ -656,8 +764,8 @@ class UolBackupImporter(
                         val expectedHash = cur.getString(3) ?: ""
 
                         // Strategy 0: already exists in app internal fallback dir
-                        val localCandidate = File(internalRoot, relPath)
-                        if (localCandidate.exists() && localCandidate.isFile) {
+                        val localCandidate = internalFilesMap[relPath.lowercase()]
+                        if (localCandidate != null) {
                             repository.upsertAndroidLinkTx(
                                 db = db,
                                 documentId = docId,
@@ -1250,10 +1358,175 @@ class UolBackupImporter(
         runCatching { File(dbFile.absolutePath + "-shm").delete() }
     }
 
-    private fun cleanupOldStagingDirs() {
-        context.cacheDir.listFiles()?.forEach { child ->
-            if (child.isDirectory && child.name.startsWith("uol_stage_")) {
-                runCatching { child.deleteRecursively() }
+    private fun cleanupOldStagingDirs(excludeName: String? = null) {
+        val candidates = context.cacheDir.listFiles()?.filter { child ->
+            child.isDirectory && child.name.startsWith("uol_stage_") && child.name != excludeName
+        }.orEmpty()
+        if (candidates.isEmpty()) return
+        Thread {
+            candidates.forEach { dir ->
+                runCatching { dir.deleteRecursively() }
+            }
+        }.apply {
+            isDaemon = true
+            name = "uol-stage-cleanup"
+            start()
+        }
+    }
+
+    private data class ManifestStreamSummary(
+        val exportScope: String = "",
+        val dbSha256: String = "",
+        val includesFiles: Boolean? = null,
+        val includesOcrAndIndex: Boolean? = null,
+        val includedFilesCount: Int = 0,
+        val totalFileSizeBytes: Long = 0L,
+        val missingRelativePath: String? = null,
+        val corruptRelativePath: String? = null,
+    )
+
+    private fun streamParseManifest(
+        manifestFile: File,
+        docsRoot: File,
+        defaultIncludesFiles: Boolean,
+        defaultIncludesOcr: Boolean,
+    ): ManifestStreamSummary {
+        var exportScope = ""
+        var dbSha256 = ""
+        var includesFiles: Boolean? = null
+        var includesOcrAndIndex: Boolean? = null
+        var includedCount = 0
+        var totalSize = 0L
+
+        JsonReader(InputStreamReader(BufferedInputStream(FileInputStream(manifestFile), 64 * 1024), Charsets.UTF_8)).use { r ->
+            if (r.peek() != JsonToken.BEGIN_OBJECT) {
+                return ManifestStreamSummary(
+                    includesFiles = defaultIncludesFiles,
+                    includesOcrAndIndex = defaultIncludesOcr,
+                )
+            }
+            r.beginObject()
+            while (r.hasNext()) {
+                when (r.nextName()) {
+                    "export_scope" -> exportScope = nextStringOrEmpty(r)
+                    "db_sha256" -> dbSha256 = nextStringOrEmpty(r)
+                    "includes_files" -> includesFiles = nextBooleanOrNull(r)
+                    "includes_ocr_and_index" -> includesOcrAndIndex = nextBooleanOrNull(r)
+                    "files" -> {
+                        if (r.peek() == JsonToken.BEGIN_ARRAY) {
+                            r.beginArray()
+                            while (r.hasNext()) {
+                                if (r.peek() != JsonToken.BEGIN_OBJECT) {
+                                    r.skipValue()
+                                    continue
+                                }
+                                var relPath = ""
+                                var expectedHash = ""
+                                var fileSize = 0L
+                                var includedInPackage: Boolean? = null
+                                r.beginObject()
+                                while (r.hasNext()) {
+                                    when (r.nextName()) {
+                                        "relative_path" -> relPath = nextStringOrEmpty(r).replace("\\", "/").trimStart('/')
+                                        "file_hash" -> expectedHash = nextStringOrEmpty(r)
+                                        "file_size" -> fileSize = nextLongOrZero(r)
+                                        "included_in_package" -> includedInPackage = nextBooleanOrNull(r)
+                                        else -> r.skipValue()
+                                    }
+                                }
+                                r.endObject()
+
+                                val effectiveIncludesFiles = includesFiles ?: defaultIncludesFiles
+                                val included = includedInPackage ?: effectiveIncludesFiles
+                                if (included && relPath.isNotBlank()) {
+                                    val docFile = File(docsRoot, relPath)
+                                    if (!docFile.exists()) {
+                                        return ManifestStreamSummary(
+                                            exportScope = exportScope,
+                                            dbSha256 = dbSha256,
+                                            includesFiles = includesFiles,
+                                            includesOcrAndIndex = includesOcrAndIndex,
+                                            includedFilesCount = includedCount,
+                                            totalFileSizeBytes = totalSize,
+                                            missingRelativePath = relPath,
+                                        )
+                                    }
+                                    if (expectedHash.length == 64 && !sha256Hex(docFile).equals(expectedHash, ignoreCase = true)) {
+                                        return ManifestStreamSummary(
+                                            exportScope = exportScope,
+                                            dbSha256 = dbSha256,
+                                            includesFiles = includesFiles,
+                                            includesOcrAndIndex = includesOcrAndIndex,
+                                            includedFilesCount = includedCount,
+                                            totalFileSizeBytes = totalSize,
+                                            corruptRelativePath = relPath,
+                                        )
+                                    }
+                                    includedCount++
+                                    totalSize += if (fileSize > 0L) fileSize else docFile.length()
+                                }
+                            }
+                            r.endArray()
+                        } else {
+                            r.skipValue()
+                        }
+                    }
+                    else -> r.skipValue()
+                }
+            }
+            r.endObject()
+        }
+
+        return ManifestStreamSummary(
+            exportScope = exportScope,
+            dbSha256 = dbSha256,
+            includesFiles = includesFiles,
+            includesOcrAndIndex = includesOcrAndIndex,
+            includedFilesCount = includedCount,
+            totalFileSizeBytes = totalSize,
+        )
+    }
+
+    private fun nextStringOrEmpty(reader: JsonReader): String {
+        return when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                ""
+            }
+            JsonToken.STRING -> reader.nextString() ?: ""
+            JsonToken.NUMBER -> reader.nextString() ?: ""
+            else -> {
+                reader.skipValue()
+                ""
+            }
+        }
+    }
+
+    private fun nextBooleanOrNull(reader: JsonReader): Boolean? {
+        return when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                null
+            }
+            JsonToken.BOOLEAN -> reader.nextBoolean()
+            else -> {
+                reader.skipValue()
+                null
+            }
+        }
+    }
+
+    private fun nextLongOrZero(reader: JsonReader): Long {
+        return when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                0L
+            }
+            JsonToken.NUMBER -> runCatching { reader.nextLong() }.getOrDefault(0L)
+            JsonToken.STRING -> reader.nextString().toLongOrNull() ?: 0L
+            else -> {
+                reader.skipValue()
+                0L
             }
         }
     }
@@ -1315,7 +1588,7 @@ class UolBackupImporter(
 
     private fun sha256Hex(stream: InputStream): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(64 * 1024)
+        val buf = ByteArray(256 * 1024)
         var read = stream.read(buf)
         while (read >= 0) {
             if (read > 0) digest.update(buf, 0, read)

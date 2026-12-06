@@ -136,6 +136,7 @@ fun LibraryShellScreen(
     safTreeUriString: String?,
     backupInspection: UolBackupInspection?,
     isInspectingBackup: Boolean,
+    inspectionProgressText: String? = null,
     isImportingBackup: Boolean,
     importReport: UolBackupImportReport?,
     relinkReport: SafRelinkReport?,
@@ -422,6 +423,7 @@ fun LibraryShellScreen(
                                     safTreeUriString = safTreeUriString,
                                     inspection = backupInspection,
                                     isInspecting = isInspectingBackup,
+                                    inspectionProgressText = inspectionProgressText,
                                     isImporting = isImportingBackup,
                                     importReport = importReport,
                                     relinkReport = relinkReport,
@@ -857,6 +859,18 @@ private fun DocumentsSectionContent(
             }
         }
 
+        val (pdfCount, epubCount, missingCount) = remember(documents) {
+            var pdf = 0
+            var epub = 0
+            var missing = 0
+            for (d in documents) {
+                if (d.format == "PDF") pdf++
+                else if (d.format == "EPUB") epub++
+                if (d.isMissing) missing++
+            }
+            Triple(pdf, epub, missing)
+        }
+
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
                 FilterChip(
@@ -869,17 +883,16 @@ private fun DocumentsSectionContent(
                 FilterChip(
                     selected = filterFormat == "PDF",
                     onClick = { filterFormat = "PDF" },
-                    label = { Text("PDF (${documents.count { it.format == "PDF" }})") },
+                    label = { Text("PDF ($pdfCount)") },
                 )
             }
             item {
                 FilterChip(
                     selected = filterFormat == "EPUB",
                     onClick = { filterFormat = "EPUB" },
-                    label = { Text("EPUB (${documents.count { it.format == "EPUB" }})") },
+                    label = { Text("EPUB ($epubCount)") },
                 )
             }
-            val missingCount = documents.count { it.isMissing }
             if (missingCount > 0) {
                 item {
                     FilterChip(
@@ -1313,6 +1326,7 @@ private fun ImportBackupSectionContent(
     safTreeUriString: String?,
     inspection: UolBackupInspection?,
     isInspecting: Boolean,
+    inspectionProgressText: String? = null,
     isImporting: Boolean,
     importReport: UolBackupImportReport?,
     relinkReport: SafRelinkReport?,
@@ -1361,7 +1375,10 @@ private fun ImportBackupSectionContent(
                 }
                 if (isInspecting) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text("Memeriksa header, manifest, SHA-256, dan integritas SQLite...", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = inspectionProgressText ?: "Memeriksa header, manifest, SHA-256, dan integritas SQLite...",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         }
