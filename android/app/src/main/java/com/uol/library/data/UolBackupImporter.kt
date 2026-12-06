@@ -151,7 +151,7 @@ class UolBackupImporter(
                         if (!outCanonical.startsWith(stageCanonical + File.separator) && outCanonical != stageCanonical) {
                             throw SecurityException("Entri keluar dari folder staging: $rawName")
                         }
-                        if (entry.isDirectory) {
+                        if (entry.isDirectory || rawName.endsWith("/")) {
                             outFile.mkdirs()
                         } else {
                             outFile.parentFile?.mkdirs()
@@ -176,7 +176,8 @@ class UolBackupImporter(
                 )
             }
 
-            val stagedDb = File(stageDir, "library.db")
+            val packageRoot = resolvePackageRoot(stageDir)
+            val stagedDb = File(packageRoot, "library.db")
             if (!stagedDb.exists() || stagedDb.length() < 4096L) {
                 return UolBackupInspection(
                     sourceUri = uri.toString(),
@@ -188,9 +189,10 @@ class UolBackupImporter(
                 )
             }
 
-            val headerFile = File(stageDir, "uolbackup_header.json")
-            val infoFile = File(stageDir, "library_info.json")
-            val manifestFile = File(stageDir, "manifest.json")
+            val headerFile = File(packageRoot, "uolbackup_header.json")
+            val infoFile = File(packageRoot, "library_info.json")
+            val manifestFile = File(packageRoot, "manifest.json")
+            val docsRoot = File(packageRoot, "documents")
 
             var magicOk = true
             var expectedDbSha = ""
@@ -199,6 +201,8 @@ class UolBackupImporter(
             var exportedAt = ""
             var appVersion = ""
             var schemaVer = 5
+            var includesFilesFlag: Boolean? = null
+            var includesOcrFlag: Boolean? = null
 
             if (headerFile.exists()) {
                 val hJson = JSONObject(headerFile.readText(Charsets.UTF_8))
@@ -210,6 +214,12 @@ class UolBackupImporter(
                 exportedAt = hJson.optString("exported_at", "")
                 appVersion = hJson.optString("app_version", "")
                 schemaVer = hJson.optInt("schema_version", schemaVer)
+                if (hJson.has("includes_files")) {
+                    includesFilesFlag = hJson.optBoolean("includes_files")
+                }
+                if (hJson.has("includes_ocr_and_index")) {
+                    includesOcrFlag = hJson.optBoolean("includes_ocr_and_index")
+                }
             }
             if (!magicOk) {
                 return UolBackupInspection(
@@ -230,18 +240,28 @@ class UolBackupImporter(
                 schemaVer = iJson.optInt("schema_version", schemaVer)
                 if (headerScope.isBlank()) headerScope = iJson.optString("export_scope", "")
                 if (expectedDbSha.isBlank()) expectedDbSha = iJson.optString("db_sha256", "")
+                if (includesFilesFlag == null && iJson.has("includes_files")) {
+                    includesFilesFlag = iJson.optBoolean("includes_files")
+                }
+                if (includesOcrFlag == null && iJson.has("includes_ocr_and_index")) {
+                    includesOcrFlag = iJson.optBoolean("includes_ocr_and_index")
+                }
             }
 
-            var includesFiles = true
-            var includesOcrAndIndex = true
+            var includesFiles = includesFilesFlag ?: (headerScope.ifBlank { "full" } == "full")
+            var includesOcrAndIndex = includesOcrFlag ?: (headerScope != "db_only")
             var includedFilesCount = 0
             var totalManifestSize = 0L
             if (manifestFile.exists()) {
                 val mJson = JSONObject(manifestFile.readText(Charsets.UTF_8))
                 if (headerScope.isBlank()) headerScope = mJson.optString("export_scope", "full")
                 if (expectedDbSha.isBlank()) expectedDbSha = mJson.optString("db_sha256", "")
-                includesFiles = mJson.optBoolean("includes_files", headerScope == "full")
-                includesOcrAndIndex = mJson.optBoolean("includes_ocr_and_index", headerScope != "db_only")
+                if (mJson.has("includes_files")) {
+                    includesFiles = mJson.optBoolean("includes_files", includesFiles)
+                }
+                if (mJson.has("includes_ocr_and_index")) {
+                    includesOcrAndIndex = mJson.optBoolean("includes_ocr_and_index", includesOcrAndIndex)
+                }
                 val filesArr = mJson.optJSONArray("files") ?: JSONArray()
                 for (i in 0 until filesArr.length()) {
                     val obj = filesArr.optJSONObject(i) ?: continue
@@ -252,7 +272,7 @@ class UolBackupImporter(
                     if (inPkg && rel.isNotBlank()) {
                         includedFilesCount++
                         val expectedSha = obj.optString("file_hash", "")
-                        val pkgFile = File(File(stageDir, "documents"), rel)
+                        val pkgFile = File(docsRoot, rel)
                         if (!pkgFile.exists()) {
                             return UolBackupInspection(
                                 sourceUri = uri.toString(),
@@ -295,7 +315,7 @@ class UolBackupImporter(
             }
 
             val scope = headerScope.ifBlank {
-                if (File(stageDir, "documents").exists()) "full" else "db_ocr_index"
+                if (docsRoot.exists() && docsRoot.walkTopDown().any { it.isFile }) "full" else "db_ocr_index"
             }
 
             // Inspect SQLite tables & counts safely read-only
@@ -436,7 +456,8 @@ class UolBackupImporter(
             var historyImported = 0
 
             // Extract packaged documents (for FULL scope) into SAF tree or internal library_documents fallback
-            val packagedDocsRoot = File(stageDir, "documents")
+            val packageRoot = stagedDbFile.parentFile ?: stageDir
+            val packagedDocsRoot = File(packageRoot, "documents")
             if (inspection.includesFiles && packagedDocsRoot.exists()) {
                 extractedFilesCount = extractPackagedDocuments(
                     packagedDocsRoot = packagedDocsRoot,
@@ -629,10 +650,10 @@ class UolBackupImporter(
                 ).use { cur ->
                     while (cur.moveToNext()) {
                         val docId = cur.getLong(0)
-                        val relPath = cur.getString(1).replace("\\", "/").trimStart('/')
+                        val relPath = (cur.getString(1) ?: "").replace("\\", "/").trimStart('/')
                         val fileName = relPath.substringAfterLast('/')
                         val expectedSize = cur.getLong(2)
-                        val expectedHash = cur.getString(3)
+                        val expectedHash = cur.getString(3) ?: ""
 
                         // Strategy 0: already exists in app internal fallback dir
                         val localCandidate = File(internalRoot, relPath)
@@ -1246,11 +1267,29 @@ class UolBackupImporter(
         }
     }
 
+    private fun resolvePackageRoot(stageDir: File): File {
+        val directDb = File(stageDir, "library.db")
+        if (directDb.isFile) return stageDir
+
+        val defaultSubdir = File(stageDir, "UniversalOfflineLibrary_Export")
+        if (File(defaultSubdir, "library.db").isFile) return defaultSubdir
+
+        val childMatch = stageDir.listFiles()?.firstOrNull { child ->
+            child.isDirectory && File(child, "library.db").isFile
+        }
+        if (childMatch != null) return childMatch
+
+        val nestedDb = stageDir.walkTopDown().maxDepth(3).firstOrNull { file ->
+            file.isFile && file.name.equals("library.db", ignoreCase = true)
+        }
+        return nestedDb?.parentFile ?: stageDir
+    }
+
     private fun hasTableColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
         if (!hasTable(db, table)) return false
         db.rawQuery("PRAGMA table_info($table)", null).use { cur ->
             while (cur.moveToNext()) {
-                if (cur.getString(1).equals(column, ignoreCase = true)) return true
+                if (cur.getString(1)?.equals(column, ignoreCase = true) == true) return true
             }
         }
         return false

@@ -430,47 +430,139 @@ class OcrCheckpointRepository(
     }
 
     fun ensureFtsTablesAndTriggers(db: SQLiteDatabase) {
-        runCatching {
-            db.execSQL(
-                """
-                CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
-                    chunk_text,
-                    content='content_chunks',
-                    content_rowid='id',
-                    tokenize='unicode61 remove_diacritics 2'
-                );
-                """.trimIndent(),
-            )
-            db.execSQL(
-                """
-                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ai AFTER INSERT ON content_chunks BEGIN
-                    INSERT INTO content_chunks_fts(rowid, chunk_text)
-                    VALUES (new.id, new.chunk_text);
-                END;
-                """.trimIndent(),
-            )
-            db.execSQL(
-                """
-                CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ad AFTER DELETE ON content_chunks BEGIN
-                    INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text)
-                    VALUES ('delete', old.id, old.chunk_text);
-                END;
-                """.trimIndent(),
-            )
+        val contentFtsUsable = runCatching {
+            db.rawQuery("SELECT rowid FROM content_chunks_fts LIMIT 1", null).use { it.moveToFirst() }
+        }.isSuccess
+        if (!contentFtsUsable) {
+            // Drop potentially incompatible Windows FTS5 virtual table/triggers (e.g. remove_diacritics 2 on API 29)
+            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_content_chunks_ai;") }
+            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_content_chunks_ad;") }
+            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_content_chunks_au;") }
+            runCatching { db.execSQL("DROP TABLE IF EXISTS content_chunks_fts;") }
+
+            val created = runCatching {
+                db.execSQL(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
+                        chunk_text,
+                        content='content_chunks',
+                        content_rowid='id',
+                        tokenize='unicode61 remove_diacritics 2'
+                    );
+                    """.trimIndent(),
+                )
+            }.isSuccess || runCatching {
+                db.execSQL(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS content_chunks_fts USING fts5(
+                        chunk_text,
+                        content='content_chunks',
+                        content_rowid='id',
+                        tokenize='unicode61'
+                    );
+                    """.trimIndent(),
+                )
+            }.isSuccess
+
+            if (created) {
+                runCatching {
+                    db.execSQL(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ai AFTER INSERT ON content_chunks BEGIN
+                            INSERT INTO content_chunks_fts(rowid, chunk_text)
+                            VALUES (new.id, new.chunk_text);
+                        END;
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_content_chunks_ad AFTER DELETE ON content_chunks BEGIN
+                            INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text)
+                            VALUES ('delete', old.id, old.chunk_text);
+                        END;
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_content_chunks_au AFTER UPDATE ON content_chunks BEGIN
+                            INSERT INTO content_chunks_fts(content_chunks_fts, rowid, chunk_text)
+                            VALUES ('delete', old.id, old.chunk_text);
+                            INSERT INTO content_chunks_fts(rowid, chunk_text)
+                            VALUES (new.id, new.chunk_text);
+                        END;
+                        """.trimIndent(),
+                    )
+                }
+            }
         }
-        runCatching {
-            db.execSQL(
-                """
-                CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
-                    title,
-                    author,
-                    relative_path,
-                    content='documents',
-                    content_rowid='id',
-                    tokenize='unicode61 remove_diacritics 2'
-                );
-                """.trimIndent(),
-            )
+
+        val metaFtsUsable = runCatching {
+            db.rawQuery("SELECT rowid FROM documents_metadata_fts LIMIT 1", null).use { it.moveToFirst() }
+        }.isSuccess
+        if (!metaFtsUsable) {
+            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_documents_meta_ai;") }
+            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_documents_meta_ad;") }
+            runCatching { db.execSQL("DROP TRIGGER IF EXISTS trg_documents_meta_au;") }
+            runCatching { db.execSQL("DROP TABLE IF EXISTS documents_metadata_fts;") }
+
+            val createdMeta = runCatching {
+                db.execSQL(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
+                        title,
+                        author,
+                        relative_path,
+                        content='documents',
+                        content_rowid='id',
+                        tokenize='unicode61 remove_diacritics 2'
+                    );
+                    """.trimIndent(),
+                )
+            }.isSuccess || runCatching {
+                db.execSQL(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS documents_metadata_fts USING fts5(
+                        title,
+                        author,
+                        relative_path,
+                        content='documents',
+                        content_rowid='id',
+                        tokenize='unicode61'
+                    );
+                    """.trimIndent(),
+                )
+            }.isSuccess
+
+            if (createdMeta) {
+                runCatching {
+                    db.execSQL(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ai AFTER INSERT ON documents BEGIN
+                            INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
+                            VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+                        END;
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_documents_meta_ad AFTER DELETE ON documents BEGIN
+                            INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
+                            VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
+                        END;
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TRIGGER IF NOT EXISTS trg_documents_meta_au AFTER UPDATE ON documents BEGIN
+                            INSERT INTO documents_metadata_fts(documents_metadata_fts, rowid, title, author, relative_path)
+                            VALUES ('delete', old.id, COALESCE(old.title, ''), COALESCE(old.author, ''), COALESCE(old.relative_path, ''));
+                            INSERT INTO documents_metadata_fts(rowid, title, author, relative_path)
+                            VALUES (new.id, COALESCE(new.title, ''), COALESCE(new.author, ''), COALESCE(new.relative_path, ''));
+                        END;
+                        """.trimIndent(),
+                    )
+                }
+            }
         }
     }
 
@@ -488,7 +580,7 @@ class OcrCheckpointRepository(
         db.rawQuery("PRAGMA table_info($table)", null).use { cur ->
             while (cur.moveToNext()) {
                 val name = cur.getString(1)
-                if (name.equals(column, ignoreCase = true)) return true
+                if (name?.equals(column, ignoreCase = true) == true) return true
             }
         }
         return false
