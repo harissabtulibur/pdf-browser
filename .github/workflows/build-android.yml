@@ -345,6 +345,7 @@ jobs:
           cp "$RELEASE_SIGNED_APK" android/dist/UniversalOfflineLibrary-release.apk
 
           APKSIGNER_BIN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name "apksigner" -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          AAPT2_BIN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name "aapt2" -type f 2>/dev/null | sort -V | tail -n 1 || true)
           CERT_SHA256="unknown"
           if [ -n "$APKSIGNER_BIN" ]; then
             echo "Using apksigner: $APKSIGNER_BIN"
@@ -355,8 +356,10 @@ jobs:
             echo "Warning: apksigner binary not found in ANDROID_HOME/build-tools" >&2
           fi
 
-          CERT_SHA256="$CERT_SHA256" python3 - <<'PY'
+          AAPT2_BIN="$AAPT2_BIN" CERT_SHA256="$CERT_SHA256" python3 - <<'PY'
           import os
+          import re
+          import subprocess
           import zipfile
           from pathlib import Path
 
@@ -365,6 +368,7 @@ jobs:
               ("Release APK", Path("android/dist/UniversalOfflineLibrary-release.apk")),
           ]
 
+          aapt2_bin = os.environ.get("AAPT2_BIN", "")
           ver_name = os.environ.get("ANDROID_VERSION_NAME", "unknown")
           ver_code = os.environ.get("ANDROID_VERSION_CODE", "unknown")
           rel_status = os.environ.get("ANDROID_RELEASE_SIGNED", "SIGNED")
@@ -387,15 +391,34 @@ jobs:
                   for req in (
                       "AndroidManifest.xml",
                       "classes.dex",
+                      "resources.arsc",
                       "assets/tessdata/ind.traineddata",
                       "assets/tessdata/eng.traineddata",
                   ):
                       if req not in info_map:
                           raise SystemExit(f"Komponen wajib hilang dari {apk_path.name}: {req}")
 
-                  has_icon = any("ic_launcher" in n for n in names if n.startswith("res/"))
-                  if not has_icon:
-                      raise SystemExit(f"App icon (ic_launcher) tidak ditemukan dalam {apk_path.name}")
+                  if aapt2_bin:
+                      badging = subprocess.check_output(
+                          [aapt2_bin, "dump", "badging", str(apk_path)],
+                          text=True,
+                          errors="replace",
+                      )
+                      icon_paths = re.findall(r"(?:application-icon-\d+:|icon=)'([^']+)'", badging)
+                      icon_paths = [p for p in dict.fromkeys(icon_paths) if p.startswith("res/")]
+                      if not icon_paths:
+                          raise SystemExit(f"App icon tidak ditemukan di AndroidManifest/aapt2 badging {apk_path.name}:\n{badging[:1200]}")
+                      missing_icons = [p for p in icon_paths if p not in info_map or info_map[p].file_size == 0]
+                      if missing_icons:
+                          raise SystemExit(f"File icon yang direferensikan manifest hilang/kosong di {apk_path.name}: {missing_icons}")
+                      if ver_code != "unknown" and f"versionCode='{ver_code}'" not in badging:
+                          raise SystemExit(f"versionCode={ver_code} tidak sesuai di {apk_path.name}:\n{badging.splitlines()[0]}")
+                  else:
+                      has_icon = any("ic_launcher" in n for n in names if n.startswith("res/")) or any(
+                          n.startswith("res/") and n.endswith((".png", ".xml")) for n in names
+                      )
+                      if not has_icon:
+                          raise SystemExit(f"App icon tidak ditemukan dalam {apk_path.name}")
 
                   for td in ("assets/tessdata/ind.traineddata", "assets/tessdata/eng.traineddata"):
                       if info_map[td].compress_type != zipfile.ZIP_STORED:
